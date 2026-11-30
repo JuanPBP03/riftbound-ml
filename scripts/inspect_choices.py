@@ -64,9 +64,13 @@ def main():
                 features, objects = game.legal_action_rows()
                 labels = game.legal_action_labels()
                 seen = np.concatenate([features, objects[:, layout.POINTER_OBJECT_POSITIONS]], axis=1)
+                # A name per distinct row (A..Z, then AA, AB, ...): same name = looks the same.
                 letters, look = {}, []
                 for row in seen:
-                    letters.setdefault(row.tobytes(), "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[len(letters) % 26])
+                    if row.tobytes() not in letters:
+                        number = len(letters)
+                        letters[row.tobytes()] = ("" if number < 26 else "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[number // 26 - 1]) \
+                            + "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[number % 26]
                     look.append(letters[row.tobytes()])
                 words_per_look = collections.defaultdict(set)
                 for option in range(num_options):
@@ -81,7 +85,7 @@ def main():
                     print(f"\ngame {game_number}, decision {game.num_decisions()}, player {game.current_player()}"
                           f" – {kind}{'   <-- different choices look the same' if problem else ''}")
                     for option in range(min(num_options, 30)):
-                        print(f"  [{look[option]}] {labels[option][:55]:<55} {describe(features[option])}")
+                        print(f"  [{look[option]:>2}] {labels[option][:55]:<55} {describe(features[option])}")
             game.step(game.agent_choose("scripted", game_number))
     total = sum(problem_kinds.values())
     print(f"\n{total} of {decisions} decisions have different choices that look the same; by kind: "
