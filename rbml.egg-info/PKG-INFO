@@ -1,5 +1,0 @@
-Metadata-Version: 2.4
-Name: rbml
-Version: 0.1.0
-Summary: PPO agent for the Riftbound TCG on the alpharune engine
-Requires-Python: >=3.10

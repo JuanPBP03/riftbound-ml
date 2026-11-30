@@ -15,3 +15,5 @@ venv/
 # Editors
 .vscode/
 .idea/
+
+*.egg-info/
