@@ -171,7 +171,7 @@ class TokenAttention(nn.Module):
         and the action's own view of the board if cross-attention is on]."""
         action_summaries = self.encode_actions(observation["actions"])          # (batch, 64, 64)
         pointed = self.pointed_unit_vectors(observation["action_target"], unit_vectors)
-        summary_per_action = summary.unsqueeze(1).expand(-1, layout.MAX_ACTIONS, -1)
+        summary_per_action = summary.unsqueeze(1).expand(-1, action_summaries.shape[1], -1)
         parts = [summary_per_action, action_summaries, pointed]
         if self.use_cross_attention:
             parts.append(self.action_board_view(action_summaries, encoded, token_mask))

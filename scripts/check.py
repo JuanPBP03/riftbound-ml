@@ -70,6 +70,23 @@ def check_model(representation):
         f"action_scores should be (batch, 64), got {tuple(action_scores.shape)}"
     assert value.shape == (2,), f"value should be (batch,), got {tuple(value.shape)}"
     assert torch.isfinite(action_scores).all() and torch.isfinite(value).all(), "NaN/inf in model output"
+    check_trimming(make_model(cfg), observation)
+
+
+def check_trimming(model, observation):
+    """Trimming the padding (ppo.policy) must not change the result: same
+    probability for every legal action, same value."""
+    from rbml.ppo import policy
+    mask = observation["mask"]
+    with torch.no_grad():
+        full_scores, full_value = model(observation)
+        full_probs = torch.softmax(full_scores.masked_fill(~mask, -1e8), dim=-1)
+        distribution, trimmed_value = policy(model, observation)
+    num_kept = distribution.probs.shape[1]
+    assert not mask[:, num_kept:].any(), "trimming cut a legal action"
+    assert torch.allclose(distribution.probs, full_probs[:, :num_kept], atol=1e-5), \
+        "trimming changed the action probabilities"
+    assert torch.allclose(trimmed_value, full_value, atol=1e-5), "trimming changed the value"
 
 
 def check_training(representation):

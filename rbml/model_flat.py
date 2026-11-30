@@ -11,7 +11,7 @@ import torch
 import torch.nn as nn
 
 from rbml.model import squash
-from rbml.observation_layout import ACTION_FEATURE_SIZE, MAX_ACTIONS, STATE_SIZE
+from rbml.observation_layout import ACTION_FEATURE_SIZE, STATE_SIZE
 
 STATE_SUMMARY_SIZE = 256
 ACTION_SUMMARY_SIZE = 64
@@ -33,7 +33,7 @@ class FlatMLP(nn.Module):
         action_summaries = self.action_encoder(squash(observation["actions"]))  # (batch, 64, 64)
 
         # Give every action row a copy of the state summary, then score each pair.
-        state_per_action = state_summary.unsqueeze(1).expand(-1, MAX_ACTIONS, -1)
+        state_per_action = state_summary.unsqueeze(1).expand(-1, action_summaries.shape[1], -1)
         scorer_input = torch.cat([state_per_action, action_summaries], dim=-1)
         action_scores = self.action_scorer(scorer_input).squeeze(-1)            # (batch, 64)
 

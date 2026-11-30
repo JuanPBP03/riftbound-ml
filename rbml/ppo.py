@@ -12,10 +12,47 @@ from torch.distributions.categorical import Categorical
 
 def policy(model, observation):
     """Run the model; return the action distribution and the value.
-    Padding rows (mask False) get probability 0."""
+    Padding rows (mask False) get probability 0.
+
+    The batch is trimmed first (see trim_padding), so the distribution has
+    as many rows as the batch's longest list of legal actions, not always 64.
+    Action i is still the engine's action i."""
+    observation = trim_padding(observation)
     action_scores, value = model(observation)
     action_scores = action_scores.masked_fill(~observation["mask"], -1e8)
     return Categorical(logits=action_scores), value
+
+
+# Tables that are padded to a fixed size, and the parts trimmed along with
+# each: "<table>": (its mask, parts with the same rows). Tables an observation
+# doesn't have (e.g. units in flat mode) are skipped.
+PADDED_TABLES = {
+    "actions": ("mask", ["actions", "action_target"]),
+    **{name: (f"{name}_mask", [name]) for name in
+       ["battlefields", "champions", "hand", "chain", "units", "zone_cards"]},
+}
+
+
+def trim_padding(observation):
+    """Cut every padded table down to the longest one in this batch.
+
+    observation.py pads each table to its maximum (64 actions, 40 units, 64
+    zone cards, ...) with the real rows at the top. Most of that is padding,
+    and the models mask padding out, so dropping the rows no game in the batch
+    uses gives the same results with much less work – attention cost grows
+    with the square of the number of tokens. Pointers stay valid: they only
+    point at real unit rows, which are never cut. At least one row is kept
+    per table so no shape is ever 0."""
+    present = [(mask_name, parts) for mask_name, parts in PADDED_TABLES.values()
+               if mask_name in observation]
+    counts = torch.stack([observation[mask_name].sum(dim=1).max() for mask_name, _ in present])
+    trimmed = dict(observation)
+    for (mask_name, parts), rows_used in zip(present, counts.tolist()):   # one GPU→CPU copy
+        keep = max(int(rows_used), 1)
+        for part in [mask_name, *parts]:
+            if part in observation:                       # flat mode has no action_target
+                trimmed[part] = observation[part][:, :keep]
+    return trimmed
 
 
 def compute_advantages(buffer, value_after_rollout, done_after_rollout, gamma, gae_lambda):
