@@ -1,0 +1,62 @@
+"""All settings in one place. Edit freely.
+
+A copy of these values is saved into each run's folder (config.json), so you
+always know which settings produced which results.
+"""
+import os
+from dataclasses import dataclass
+
+
+@dataclass
+class Config:
+    # Game
+    alpharune_dir: str = os.environ.get("ALPHARUNE_DIR", os.path.expanduser("~/alpharune"))
+    # Deck pools: each game, the learner and the opponent each get a random deck
+    # from their pool. Comma-separated deck names (files in alpharune/decks) or
+    # paths to your own deck files, "all" for every alpharune deck, and "-name"
+    # to leave one out. Examples:
+    #   "fiora"                  always Fiora
+    #   "fiora,ahri,zed"         one of these three
+    #   "all,-fiora,-zed"        every deck except Fiora and Zed (e.g. held out)
+    #   "fiora,decks/fiora_swapped.txt"   Fiora or your own deck file
+    learner_decks: str = "fiora"
+    opponent_decks: str = "yi_rebuild"
+    opponent: str = "random"        # any alpharune agent: "random", "scripted", "ismcts:sims=20", ...
+    max_decisions: int = 3000       # games longer than this end as a draw
+    # Play the learner's moves that have only one legal action (≈38% of them,
+    # mostly passing priority) automatically, without asking the network.
+    skip_forced_moves: bool = True
+
+    # What the agent sees, and the network that reads it (always switched together):
+    #   "flat"   – alpharune's 10,944-number vector + an MLP (the baseline)
+    #   "tokens" – one token per card/unit/battlefield + attention, with action pointers
+    representation: str = "flat"
+    # Tokens only: each action also looks over the encoded board with its own
+    # attention (cross-attention), on top of the global summary. False = ablation.
+    cross_attention: bool = True
+
+    # Training length
+    total_steps: int = 200_000      # learner decisions in total
+    num_envs: int = 128               # games played side by side
+    num_steps: int = 64            # decisions per game-slot between updates
+    # Games stepped in parallel threads (1 = one after another). Worth it when
+    # the opponent is slow (ISMCTS/MCTS); about the number of CPU cores.
+    num_threads: int = 12
+
+    # PPO
+    learning_rate: float = 1e-3
+    gamma: float = 0.995            # how much future reward counts
+    gae_lambda: float = 0.95
+    update_epochs: int = 4          # passes over each rollout
+    num_minibatches: int = 32
+    clip_coef: float = 0.2          # limit on how far one update moves the policy
+    ent_coef: float = 0.01          # bonus for keeping some randomness
+    vf_coef: float = 0.5            # weight of the value loss
+    max_grad_norm: float = 0.5
+
+    # Bookkeeping
+    seed: int = 1
+    device: str = "auto"            # "auto" (GPU if available), "cpu", or "cuda"
+    init_model: str = ""            # path to a saved model to continue from ("" = start fresh)
+    run_dir: str = "runs"
+    save_every: int = 20            # updates between checkpoints

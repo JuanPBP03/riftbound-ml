@@ -1,0 +1,106 @@
+"""The PPO algorithm, as three functions. No need to edit.
+
+Follows CleanRL's ppo.py (Huang et al., JMLR 2022), including two of its
+standard details: learning-rate annealing (in train.py) and advantage
+normalisation.
+"""
+import numpy as np
+import torch
+import torch.nn as nn
+from torch.distributions.categorical import Categorical
+
+
+def policy(model, observation):
+    """Run the model; return the action distribution and the value.
+    Padding rows (mask False) get probability 0."""
+    action_scores, value = model(observation)
+    action_scores = action_scores.masked_fill(~observation["mask"], -1e8)
+    return Categorical(logits=action_scores), value
+
+
+def compute_advantages(buffer, value_after_rollout, done_after_rollout, gamma, gae_lambda):
+    """GAE: for each stored action, how much better things went than the
+    value head expected. Works backwards so a win/loss reaches earlier actions."""
+    num_steps = buffer.rewards.shape[0]
+    advantages = torch.zeros_like(buffer.rewards)
+    running_advantage = 0.0
+    for step in reversed(range(num_steps)):
+        if step == num_steps - 1:
+            game_continues = 1.0 - done_after_rollout
+            next_value = value_after_rollout
+        else:
+            game_continues = 1.0 - buffer.starts_new_game[step + 1]
+            next_value = buffer.values[step + 1]
+        # One-step surprise: reward + value of what came next − value predicted now.
+        surprise = buffer.rewards[step] + gamma * next_value * game_continues - buffer.values[step]
+        running_advantage = surprise + gamma * gae_lambda * game_continues * running_advantage
+        advantages[step] = running_advantage
+    returns = advantages + buffer.values
+    return advantages, returns
+
+
+def ppo_update(model, optimizer, buffer, advantages, returns, cfg):
+    """A few passes over the rollout in random minibatches.
+    Returns two dicts for logging: the losses, and health checks (diagnostics)."""
+    observations = buffer.flat_observations()
+    actions = buffer.actions.reshape(-1)
+    old_log_probs = buffer.log_probs.reshape(-1)
+    all_advantages = advantages.reshape(-1)
+    all_returns = returns.reshape(-1)
+    batch_size = len(actions)
+    minibatch_size = batch_size // cfg.num_minibatches
+    approx_kl_values, clip_fractions = [], []
+    policy_losses, value_losses, entropies = [], [], []
+
+    for _ in range(cfg.update_epochs):
+        shuffled = np.random.permutation(batch_size)
+        for start in range(0, batch_size, minibatch_size):
+            indices = shuffled[start:start + minibatch_size]
+            distribution, value = policy(model, {part: stored[indices] for part, stored in observations.items()})
+            new_log_probs = distribution.log_prob(actions[indices])
+
+            # How much more (or less) likely each stored action is now than when it was played.
+            log_ratio = new_log_probs - old_log_probs[indices]
+            ratio = log_ratio.exp()
+            advantage = all_advantages[indices]
+            advantage = (advantage - advantage.mean()) / (advantage.std() + 1e-8)
+            clipped_ratio = torch.clamp(ratio, 1 - cfg.clip_coef, 1 + cfg.clip_coef)
+            policy_loss = torch.max(-advantage * ratio, -advantage * clipped_ratio).mean()
+            value_loss = 0.5 * ((value - all_returns[indices]) ** 2).mean()
+            entropy = distribution.entropy().mean()
+            loss = policy_loss + cfg.vf_coef * value_loss - cfg.ent_coef * entropy
+
+            optimizer.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
+            optimizer.step()
+
+            # For logging: every minibatch, averaged at the end
+            policy_losses.append(policy_loss.item())
+            value_losses.append(value_loss.item())
+            entropies.append(entropy.item())
+
+            # Health checks (no effect on learning):
+            with torch.no_grad():
+                # How far this minibatch's policy has moved from the one that played.
+                # (A low-noise estimate of the KL divergence; CleanRL's formula.)
+                approx_kl_values.append(((ratio - 1) - log_ratio).mean().item())
+                # Fraction of samples whose ratio went outside the clip range.
+                clip_fractions.append(((ratio - 1).abs() > cfg.clip_coef).float().mean().item())
+
+    losses = {"policy_loss": np.mean(policy_losses), "value_loss": np.mean(value_losses),
+              "entropy": np.mean(entropies)}
+    diagnostics = {"approx_kl": np.mean(approx_kl_values),
+                   "clip_fraction": np.mean(clip_fractions),
+                   "explained_variance": explained_variance(buffer.values.reshape(-1), all_returns)}
+    return losses, diagnostics
+
+
+def explained_variance(predicted_values, returns):
+    """How much of the spread in the actual returns the value head predicted.
+    1 = perfect, 0 = no better than always predicting the average, < 0 = worse.
+    Uses the values from when the rollout was played (before this update)."""
+    returns_variance = returns.var()
+    if returns_variance == 0:
+        return float("nan")
+    return (1 - (returns - predicted_values).var() / returns_variance).item()

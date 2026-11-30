@@ -1,0 +1,207 @@
+"""The token model: tokens + attention + action pointers.
+
+The forward pass, in four steps (one method each):
+
+  1. make_tokens     every row of every token table → a 64-number token;
+                     global numbers + legends → one extra "global" token
+  2. encode          attention over all tokens (padding ignored)
+  3. score_actions   for each action: [summary, its features, the units it points at,
+                     and (optional) its own view of the board] → one score
+  4. value           the global token's final vector → how good the position is
+
+Building blocks:
+  CardEmbedding  card id → 32 numbers   (the ID variant; swap for text later)
+  TokenInput     one token type's row → 64 numbers
+"""
+import torch
+import torch.nn as nn
+
+import observation_layout as layout
+from model import squash
+
+TOKEN_SIZE = 64          # length of every token inside the encoder
+CARD_EMBEDDING_SIZE = 32
+ATTENTION_HEADS = 4
+ATTENTION_LAYERS = 2
+ACTION_SUMMARY_SIZE = 64
+TOKEN_UNIT_ID = layout.CARD_VOCAB + 1    # card-table row for token units (they have no card id)
+
+
+class CardEmbedding(nn.Module):
+    """Card id → vector, by looking up a row in a table.
+    Row 0 = no card / unknown, rows 1..2048 = cards, row 2049 = token unit.
+
+    TODO(custom): this is the ID variant – a learned table. For the text
+    variant, fill the table from the card-text embeddings and freeze it
+    (optionally with a learned projection on top)."""
+
+    def __init__(self):
+        super().__init__()
+        self.table = nn.Embedding(layout.CARD_VOCAB + 2, CARD_EMBEDDING_SIZE)
+
+    def forward(self, card_ids):
+        return self.table(card_ids.long())
+
+
+class TokenInput(nn.Module):
+    """Turns one token type's rows into TOKEN_SIZE-number tokens.
+
+    Card-id columns are looked up in the (shared) card table; the other
+    columns are squashed numbers; together they go through one linear layer.
+    Each token type has its own TokenInput because the row widths differ."""
+
+    def __init__(self, columns, card_embedding):
+        super().__init__()
+        self.id_columns = layout.card_id_columns(columns)
+        self.number_columns = [i for i in range(len(columns)) if i not in self.id_columns]
+        self.card_embedding = card_embedding
+        input_size = len(self.id_columns) * CARD_EMBEDDING_SIZE + len(self.number_columns)
+        self.linear = nn.Linear(input_size, TOKEN_SIZE)
+
+    def forward(self, rows, card_ids):
+        # rows: (batch, n_rows, n_columns); card_ids: (batch, n_rows, n_id_columns)
+        embedded_ids = self.card_embedding(card_ids).flatten(-2)    # (batch, n_rows, n_ids × 32)
+        numbers = squash(rows[..., self.number_columns])            # (batch, n_rows, n_numbers)
+        return self.linear(torch.cat([embedded_ids, numbers], dim=-1))
+
+
+class TokenAttention(nn.Module):
+    def __init__(self, cross_attention=True):
+        super().__init__()
+        self.use_cross_attention = cross_attention
+        # Shared by every token type, the legends and the actions:
+        self.card_embedding = CardEmbedding()
+
+        # Step 1: one input layer per token type, plus one for the global token
+        self.token_inputs = nn.ModuleDict({
+            name: TokenInput(columns, self.card_embedding)
+            for name, (_, columns) in layout.TOKEN_TYPES.items()})
+        self.global_input = nn.Linear(layout.GLOBAL_SIZE + 2 * CARD_EMBEDDING_SIZE, TOKEN_SIZE)
+
+        # Step 2: the attention encoder
+        encoder_layer = nn.TransformerEncoderLayer(
+            d_model=TOKEN_SIZE, nhead=ATTENTION_HEADS, dim_feedforward=2 * TOKEN_SIZE,
+            dropout=0.0, batch_first=True)
+        self.encoder = nn.TransformerEncoder(encoder_layer, num_layers=ATTENTION_LAYERS,
+                                             enable_nested_tensor=False)
+
+        # Step 3: actions
+        self.action_number_positions = [p for p in range(layout.ACTION_FEATURE_SIZE)
+                                        if p not in layout.ACTION_CARD_ID_POSITIONS]
+        action_input_size = (len(layout.ACTION_CARD_ID_POSITIONS) * CARD_EMBEDDING_SIZE
+                             + len(self.action_number_positions))
+        self.action_encoder = nn.Sequential(nn.Linear(action_input_size, ACTION_SUMMARY_SIZE), nn.ReLU())
+        pointed_size = len(layout.POINTER_ROLES) * TOKEN_SIZE
+        scorer_input_size = TOKEN_SIZE + ACTION_SUMMARY_SIZE + pointed_size
+        if self.use_cross_attention:
+            # Each action's summary asks "which tokens matter for me?" and gets
+            # back a weighted mix of the encoded tokens: its own view of the board.
+            self.board_view = nn.MultiheadAttention(
+                embed_dim=TOKEN_SIZE, num_heads=ATTENTION_HEADS, batch_first=True)
+            scorer_input_size += TOKEN_SIZE
+        self.action_scorer = nn.Sequential(
+            nn.Linear(scorer_input_size, 128), nn.ReLU(), nn.Linear(128, 1))
+
+        # Step 4: value
+        self.value_head = nn.Sequential(nn.Linear(TOKEN_SIZE, 128), nn.ReLU(), nn.Linear(128, 1))
+
+    # ── The forward pass ─────────────────────────────────────────────────────
+
+    def forward(self, observation):
+        tokens, token_mask, units_start = self.make_tokens(observation)
+        encoded = self.encode(tokens, token_mask)                    # (batch, n_tokens, 64)
+        summary = encoded[:, 0]                                      # the global token
+        num_units = observation["units"].shape[1]
+        unit_vectors = encoded[:, units_start:units_start + num_units]
+        action_scores = self.score_actions(observation, summary, unit_vectors, encoded, token_mask)
+        value = self.value_head(summary).squeeze(-1)                 # (batch,)
+        return action_scores, value
+
+    # ── Step 1 ───────────────────────────────────────────────────────────────
+
+    def make_tokens(self, observation):
+        """All parts → one token sequence (batch, n_tokens, 64), its mask, and
+        where the unit tokens start. Order: global, then TOKEN_TYPES in order."""
+        global_token = self.make_global_token(observation)              # (batch, 1, 64)
+        batch_size = global_token.shape[0]
+        sequence = [global_token]
+        mask = [torch.ones(batch_size, 1, dtype=torch.bool, device=global_token.device)]
+        position, units_start = 1, None
+
+        for name, (_, columns) in layout.TOKEN_TYPES.items():
+            rows = observation[name]
+            card_ids = self.card_ids_of(name, rows, columns)
+            tokens = self.token_inputs[name](rows, card_ids)
+            if name == "units":
+                units_start = position
+            sequence.append(tokens)
+            mask.append(observation[f"{name}_mask"])
+            position += rows.shape[1]
+        return torch.cat(sequence, dim=1), torch.cat(mask, dim=1), units_start
+
+    def make_global_token(self, observation):
+        """Game numbers + both legends' card embeddings → the single global token."""
+        legends = self.card_embedding(observation["legends"]).flatten(-2)   # (batch, 64)
+        global_input = torch.cat([squash(observation["global"]), legends], dim=-1)
+        token = self.global_input(global_input)
+        return token.unsqueeze(1)
+
+    @staticmethod
+    def card_ids_of(name, rows, columns):
+        """The card-id columns of a token table. Token units have no card id
+        (it reads 0, like an empty slot), so they get their own card-table row."""
+        card_ids = rows[..., layout.card_id_columns(columns)]
+        if name == "units":
+            is_token = rows[..., columns.index("is_token")] > 0
+            own_id = card_ids[..., 0]
+            card_ids = card_ids.clone()
+            card_ids[..., 0] = torch.where(is_token, torch.full_like(own_id, TOKEN_UNIT_ID), own_id)
+        return card_ids
+
+    # ── Step 2 ───────────────────────────────────────────────────────────────
+
+    def encode(self, tokens, token_mask):
+        """Attention over all tokens. PyTorch's padding mask means 'ignore', hence ~."""
+        return self.encoder(tokens, src_key_padding_mask=~token_mask)
+
+    # ── Step 3 ───────────────────────────────────────────────────────────────
+
+    def score_actions(self, observation, summary, unit_vectors, encoded, token_mask):
+        """One score per action row from [summary, action features, pointed-at units,
+        and the action's own view of the board if cross-attention is on]."""
+        action_summaries = self.encode_actions(observation["actions"])          # (batch, 64, 64)
+        pointed = self.pointed_unit_vectors(observation["action_target"], unit_vectors)
+        summary_per_action = summary.unsqueeze(1).expand(-1, layout.MAX_ACTIONS, -1)
+        parts = [summary_per_action, action_summaries, pointed]
+        if self.use_cross_attention:
+            parts.append(self.action_board_view(action_summaries, encoded, token_mask))
+        scorer_input = torch.cat(parts, dim=-1)
+        return self.action_scorer(scorer_input).squeeze(-1)                     # (batch, 64)
+
+    def action_board_view(self, action_summaries, encoded, token_mask):
+        """Cross-attention: queries = the actions, keys/values = the encoded tokens.
+        Output: one 64-number board view per action, (batch, 64, 64).
+        Padding tokens are ignored (~ again: PyTorch's mask means 'ignore').
+        The global token is always real, so no action ever has nothing to look at."""
+        board_view, _ = self.board_view(
+            query=action_summaries, key=encoded, value=encoded,
+            key_padding_mask=~token_mask, need_weights=False)
+        return board_view
+
+    def encode_actions(self, actions):
+        """Each action's 25 features: card ids embedded, the rest squashed."""
+        card_ids = actions[..., layout.ACTION_CARD_ID_POSITIONS]
+        embedded = self.card_embedding(card_ids).flatten(-2)
+        numbers = squash(actions[..., self.action_number_positions])
+        return self.action_encoder(torch.cat([embedded, numbers], dim=-1))
+
+    @staticmethod
+    def pointed_unit_vectors(pointers, unit_vectors):
+        """For each action and role, fetch the encoded vector of the unit it
+        points at (zeros where the pointer is -1). Output: (batch, 64, 6 × 64)."""
+        rows = pointers.clamp(min=0).flatten(1)                       # (batch, 64 × 6)
+        index = rows.unsqueeze(-1).expand(-1, -1, unit_vectors.shape[-1])
+        fetched = torch.gather(unit_vectors, 1, index)                # (batch, 64 × 6, 64)
+        fetched = fetched.view(*pointers.shape, -1)                   # (batch, 64, 6, 64)
+        fetched = fetched * (pointers >= 0).unsqueeze(-1)             # "none" → zeros
+        return fetched.flatten(-2)                                    # (batch, 64, 384)

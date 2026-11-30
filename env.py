@@ -1,0 +1,168 @@
+"""The game, seen from the learner's side.
+
+    observation = env.reset()
+    observation, reward, done = env.step(action_index)
+
+After the learner's action, the game moves on until the learner has a real
+choice to make: the opponent plays its moves, and (if cfg.skip_forced_moves)
+the learner's forced moves – only one legal action – are played automatically.
+So every step() is one real learner decision. When done is True,
+observation is None and env.last_game describes the finished game; call
+reset() next.
+
+An observation is a dict of numpy arrays, built by observation.py. Every
+representation includes:
+    "actions": float32[64, 25]    one row per legal action, padded with zero rows
+    "mask":    bool[64]           True for the real rows, False for padding
+plus the parts for its representation (see observation.py).
+"""
+import glob
+import os
+import random
+
+import riftbound_py
+
+from observation import build_observation
+
+
+def compute_reward(done, outcome):
+    """outcome is +1 win, -1 loss, 0 draw. TODO(custom): reward shaping goes here."""
+    return outcome if done else 0.0
+
+
+def deck_pool(spec, alpharune_dir):
+    """A deck-pool spec like "all,-fiora" → list of deck file paths (see config.py).
+    Each entry is either a deck name from alpharune/decks, or a path to a deck
+    file of your own (anything containing "/" or ending in ".txt")."""
+    deck_folder = os.path.join(alpharune_dir, "decks")
+    every_deck = sorted(glob.glob(os.path.join(deck_folder, "*.txt")))
+    chosen = []
+    for entry in (part.strip() for part in spec.split(",") if part.strip()):
+        remove = entry.startswith("-")
+        name_or_path = entry[1:] if remove else entry
+        paths = every_deck if name_or_path == "all" else [deck_file(name_or_path, deck_folder)]
+        if remove:
+            chosen = [path for path in chosen if path not in paths]
+        else:
+            chosen += [path for path in paths if path not in chosen]
+    if not chosen:
+        raise ValueError(f"deck pool {spec!r} is empty")
+    return chosen
+
+
+def deck_file(name_or_path, deck_folder):
+    """"fiora" → alpharune/decks/fiora.txt;  "decks/my_deck.txt" → that file
+    (relative paths start from the folder you run python in)."""
+    if "/" in name_or_path or name_or_path.endswith(".txt"):
+        path = os.path.abspath(os.path.expanduser(name_or_path))
+    else:
+        path = os.path.abspath(os.path.join(deck_folder, f"{name_or_path}.txt"))
+    if not os.path.isfile(path):
+        raise ValueError(f"no deck file {path}")
+    return path
+
+
+def step_games(envs, actions, pool=None):
+    """One step in every game: envs[i] gets actions[i]. A game that ends is
+    reset straight away. With a thread pool, the games run at the same time
+    (the engine lets go of Python's lock while it works, so e.g. ISMCTS
+    opponents search on several CPU cores). Results are the same either way.
+
+    Returns next observations, rewards, dones (lists, one per game) and the
+    summaries of the games that finished."""
+    def step_one(env, action):
+        observation, reward, done = env.step(action)
+        finished_game = env.last_game if done else None
+        if done:
+            observation = env.reset()
+        return observation, reward, done, finished_game
+
+    if pool is None:
+        results = [step_one(env, action) for env, action in zip(envs, actions)]
+    else:
+        results = list(pool.map(step_one, envs, actions))
+    observations, rewards, dones, finished = (list(part) for part in zip(*results))
+    return observations, rewards, dones, [game for game in finished if game is not None]
+
+
+def deck_name(deck_path):
+    return os.path.splitext(os.path.basename(deck_path))[0]
+
+
+class RiftboundEnv:
+    def __init__(self, cfg, seed):
+        self.game = riftbound_py.Env()
+        self.learner_decks = deck_pool(cfg.learner_decks, cfg.alpharune_dir)
+        self.opponent_decks = deck_pool(cfg.opponent_decks, cfg.alpharune_dir)
+        self.deck_random = random.Random(seed)       # own generator: same seed → same deck sequence
+        self.opponent = cfg.opponent
+        self.max_decisions = cfg.max_decisions
+        self.representation = cfg.representation
+        self.skip_forced_moves = cfg.skip_forced_moves
+        self.seed = seed
+        self.games_played = 0
+        self.engine_errors = 0       # should stay 0
+        self.learner_seat = 0        # 0 or 1 this game
+        self.last_game = None        # summary of the most recent finished game
+
+    def reset(self):
+        self.games_played += 1
+        self.learner_seat = self.games_played % 2          # switch seats every game
+        self.learner_deck = self.deck_random.choice(self.learner_decks)
+        self.opponent_deck = self.deck_random.choice(self.opponent_decks)
+        if self.learner_seat == 0:
+            player1_deck, player2_deck = self.learner_deck, self.opponent_deck
+        else:
+            player1_deck, player2_deck = self.opponent_deck, self.learner_deck
+        self.game.reset(player1_deck, player2_deck, self.seed * 1_000_003 + self.games_played)
+        self._advance()                                    # the opponent may act first
+        observation = self._observe()
+        self.learner_went_first = bool(self.game.observation(self.learner_seat)[3])   # global field 3: "I started"
+        self.decisions_this_game = 0
+        return observation
+
+    def step(self, action_index):
+        self.decisions_this_game += 1
+        try:
+            self.game.step(int(action_index))
+            self._advance()
+            done = self.game.done() or self.game.num_decisions() >= self.max_decisions
+            outcome = self._outcome() if done else 0.0
+            end_reason = self.game.termination_reason() if done else ""
+        except RuntimeError as error:                      # engine bug: end the game, keep training
+            self.engine_errors += 1
+            print(f"engine error, game ended as a draw: {error}")
+            done, outcome, end_reason = True, 0.0, "engine_error"
+
+        reward = compute_reward(done, outcome)
+        if done:
+            self.last_game = {"outcome": outcome, "length": self.decisions_this_game,
+                              "seat": self.learner_seat, "went_first": self.learner_went_first,
+                              "learner_deck": deck_name(self.learner_deck),
+                              "opponent_deck": deck_name(self.opponent_deck),
+                              "end_reason": end_reason or "max_decisions"}
+            return None, reward, True
+        return self._observe(), reward, False
+
+    def _observe(self):
+        return build_observation(self.game, self.learner_seat, self.representation)
+
+    def _advance(self):
+        """Play on until the learner has a real choice (or the game ends):
+        the opponent's moves, and the learner's forced moves if skipping them.
+        If a forced move ends the game, the result still lands on the learner's
+        last real decision, because step() reports it."""
+        game = self.game
+        while not game.done() and game.num_decisions() < self.max_decisions:
+            if game.current_player() != self.learner_seat:
+                game.step(game.agent_choose(self.opponent))
+            elif self.skip_forced_moves and game.num_legal() == 1:
+                game.step(0)                               # the only legal action
+            else:
+                return                                     # a real choice: back to the learner
+
+    def _outcome(self):
+        winner = self.game.winner()
+        if winner == self.learner_seat:
+            return 1.0
+        return -1.0 if winner in (0, 1) else 0.0
