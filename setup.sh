@@ -54,9 +54,24 @@ echo "Python: $PYTHON ($("$PYTHON" --version))"
 
 step() { printf '\n=== %s\n' "$*"; }
 
-step "1/5  alpharune (pinned submodule)"
+step "1/5  alpharune (pinned submodule + our patches)"
 git submodule update --init --recursive
 echo "alpharune at commit $(git -C external/alpharune rev-parse --short HEAD)"
+# Our changes to alpharune live as patch files in patches/alpharune/, applied
+# here on top of the pinned commit (alpharune itself is never edited by hand).
+# Each patch is applied once: one that's already in place is skipped.
+for patch in patches/alpharune/*.patch; do
+    [[ -e "$patch" ]] || continue
+    if git -C external/alpharune apply --check "../../$patch" 2>/dev/null; then
+        git -C external/alpharune apply "../../$patch"
+        echo "applied  $(basename "$patch")"
+    elif git -C external/alpharune apply --reverse --check "../../$patch" 2>/dev/null; then
+        echo "already  $(basename "$patch")"
+    else
+        echo "!! $(basename "$patch") does not apply to this alpharune commit"
+        exit 1
+    fi
+done
 
 # Is there a usable cached build?
 CACHED=""
@@ -65,7 +80,8 @@ if [[ -n "$CACHE" ]]; then
     ubuntu_tag="ubuntu$(. /etc/os-release && echo "$VERSION_ID")"
     native_tag=$(git rev-parse --short HEAD:native)            # changes when native/ changes
     engine_tag=$(git -C external/alpharune rev-parse --short HEAD)
-    CACHED="$CACHE/build_${native_tag}_${engine_tag}_${python_tag}_${ubuntu_tag}"
+    patches_tag=$(cat patches/alpharune/*.patch 2>/dev/null | git hash-object --stdin | cut -c1-7)
+    CACHED="$CACHE/build_${native_tag}_${engine_tag}_${patches_tag}_${python_tag}_${ubuntu_tag}"
     if [[ -n "$(git status --porcelain native)" ]]; then
         echo "native/ has uncommitted changes – not using the cache for this build."
         CACHED=""

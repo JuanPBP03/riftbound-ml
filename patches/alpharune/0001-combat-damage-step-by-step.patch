@@ -1,0 +1,16 @@
+diff --git a/src/engine/game_engine.cpp b/src/engine/game_engine.cpp
+index 4df0e69..2a2c297 100644
+--- a/src/engine/game_engine.cpp
++++ b/src/engine/game_engine.cpp
+@@ -7390,7 +7390,10 @@ GameEngine::CombatDamageAdvance GameEngine::advanceCombatDamage(
+     // the search must stay cheap on huge boards. Past either bound the
+     // assignment is made step by step instead (assignCombatDamage), so no
+     // legal assignment is withheld (testing phase B7).
+-    constexpr size_t kMaxDamageOptions = 64;
++    // riftbound-ml: 1, so a combat damage split with any real choice is always
++    // made step by step ("which unit takes lethal damage next?"): a few small
++    // decisions pointing at units instead of one list of whole splits.
++    constexpr size_t kMaxDamageOptions = 1;
+     constexpr int kMaxSearchNodes = 20000;
+     emitIfNew(buildDefault());
+     bool too_many = flat.size() > 60;

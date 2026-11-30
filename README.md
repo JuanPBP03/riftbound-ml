@@ -39,6 +39,18 @@ It clones the repo, runs `setup.sh --cache` with the build cached on your Google
 (the first session builds for ~15 minutes, later ones reuse it), and saves training runs
 to Drive so they survive disconnects.
 
+## Changes to alpharune
+
+alpharune is used at a pinned commit and never edited directly. Our changes to it are
+patch files in `patches/alpharune/`, which `setup.sh` applies before building:
+
+| Patch | What it changes |
+|---|---|
+| `0001-combat-damage-step-by-step.patch` | combat damage is always split step by step ("which unit takes lethal damage next?") instead of as one list of every possible split |
+
+To add one: edit the file inside `external/alpharune`, then
+`git -C external/alpharune diff > patches/alpharune/000N-short-name.patch`.
+
 ## Training
 
 Settings live in `rbml/config.py` (deck pools, opponent, model, PPO parameters). Edit
