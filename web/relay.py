@@ -1,6 +1,6 @@
 """Play against your trained agent in alpharune's web UI.
 
-    python relay.py --run runs/run_1795998710 --model model_198656.pt
+    python web/relay.py --run runs/run_1795998710 --model model_198656.pt
     then open  http://127.0.0.1:8080  (you are sent on to /?seat=P1, your seat)
 
 How it works:
@@ -37,14 +37,13 @@ from websockets.asyncio.server import serve
 from websockets.datastructures import Headers
 from websockets.http11 import Response
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # the project folder
-import riftbound_py                                                   # noqa: E402
-from config import Config                                             # noqa: E402
-from model import make_model                                          # noqa: E402
-from observation import build_observation                             # noqa: E402
-from buffer import to_tensors                                         # noqa: E402
-from env import deck_file, deck_pool                                            # noqa: E402
-from ppo import policy                                                # noqa: E402
+from rbml import riftbound_py                                                   # noqa: E402
+from rbml.config import Config                                             # noqa: E402
+from rbml.model import make_model                                          # noqa: E402
+from rbml.observation import build_observation                             # noqa: E402
+from rbml.buffer import to_tensors                                         # noqa: E402
+from rbml.env import deck_file, deck_pool                                            # noqa: E402
+from rbml.ppo import policy                                                # noqa: E402
 
 SEAT_NUMBER = {"P1": 0, "P2": 1}
 
@@ -289,7 +288,7 @@ async def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    project_folder = os.path.dirname(os.path.abspath(__file__))
+    project_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     parser.add_argument("--binary", default=os.path.join(project_folder, "build_py", "alpharune", "riftbound"),
                         help="alpharune's riftbound program (default: the one setup.sh builds)")
     parser.add_argument("--run", required=True, help="a run folder (its config.json says which model)")

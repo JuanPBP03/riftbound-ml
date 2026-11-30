@@ -17,13 +17,13 @@ import time
 
 import torch
 
-import env as env_module
-from buffer import RolloutBuffer, to_tensors
-from config import Config
-from env import RiftboundEnv, step_games
+from rbml import env as env_module
+from rbml.buffer import RolloutBuffer, to_tensors
+from rbml.config import Config
+from rbml.env import RiftboundEnv, step_games
 from concurrent.futures import ThreadPoolExecutor
-from model import make_model
-from ppo import compute_advantages, policy, ppo_update
+from rbml.model import make_model
+from rbml.ppo import compute_advantages, policy, ppo_update
 
 
 class Stopwatch:

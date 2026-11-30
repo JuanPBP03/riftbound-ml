@@ -13,11 +13,11 @@ import numpy as np
 import torch
 from torch.utils.tensorboard import SummaryWriter
 
-from buffer import RolloutBuffer, to_tensors
-from config import Config
-from env import RiftboundEnv, step_games
-from model import make_model
-from ppo import compute_advantages, policy, ppo_update
+from rbml.buffer import RolloutBuffer, to_tensors
+from rbml.config import Config
+from rbml.env import RiftboundEnv, step_games
+from rbml.model import make_model
+from rbml.ppo import compute_advantages, policy, ppo_update
 
 
 def train(cfg: Config):

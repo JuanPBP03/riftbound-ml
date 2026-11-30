@@ -16,8 +16,8 @@ Building blocks:
 import torch
 import torch.nn as nn
 
-import observation_layout as layout
-from model import squash
+from rbml import observation_layout as layout
+from rbml.model import squash
 
 TOKEN_SIZE = 64          # length of every token inside the encoder
 CARD_EMBEDDING_SIZE = 32

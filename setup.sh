@@ -12,6 +12,26 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# Run as yourself, not with sudo: sudo leaves your Python environment (so the
+# packages would go to the wrong Python) and makes root-owned build files.
+# The script asks for sudo itself, only for apt-get.
+if [[ $EUID -eq 0 ]]; then
+    echo "Don't run setup.sh with sudo – run ./setup.sh (it uses sudo only for apt-get)."
+    exit 1
+fi
+
+# The Python to install into: the active venv/conda environment's.
+PYTHON=$(command -v python || command -v python3 || true)
+if [[ -z "$PYTHON" ]]; then
+    echo "No python found. Activate your environment first (conda activate … / source .venv/bin/activate)."
+    exit 1
+fi
+if [[ -z "${VIRTUAL_ENV:-}${CONDA_PREFIX:-}" ]]; then
+    echo "!! No venv or conda environment is active – installing into $PYTHON."
+    echo "   (Ubuntu's own python usually refuses pip installs; activate an environment first.)"
+fi
+echo "Python: $PYTHON ($("$PYTHON" --version))"
+
 step() { printf '\n=== %s\n' "$*"; }
 
 step "1/5  alpharune (pinned submodule)"
@@ -28,9 +48,9 @@ else
 fi
 
 step "3/5  Python packages"
-python -m pip install -r requirements.txt
-python -m pip install -e .          # makes `import rbml` work from any folder
-if ! python -c "import torch" 2>/dev/null; then
+"$PYTHON" -m pip install -r requirements.txt
+"$PYTHON" -m pip install -e .          # makes `import rbml` work from any folder
+if ! "$PYTHON" -c "import torch" 2>/dev/null; then
     echo "!! PyTorch is not installed in this environment – see README, then run ./setup.sh again."
     exit 1
 fi
@@ -38,8 +58,8 @@ fi
 step "4/5  build (first time: downloads OpenSpiel, takes several minutes)"
 cmake -S native -B build_py -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
-      -DPython_EXECUTABLE="$(command -v python)" \
-      -Dpybind11_DIR="$(python -m pybind11 --cmakedir)"
+      -DPython_EXECUTABLE="$PYTHON" \
+      -Dpybind11_DIR="$("$PYTHON" -m pybind11 --cmakedir)"
 cmake --build build_py --target riftbound_py riftbound
 
 # Put the module inside the rbml package (`from rbml import riftbound_py`),
@@ -49,6 +69,6 @@ ln -sf "../$module" rbml/
 echo "module: $(basename "$module") → linked into rbml/"
 
 step "5/5  check"
-python scripts/check.py
+"$PYTHON" scripts/check.py
 
 printf '\nAll set. Try:  python scripts/train.py\n'

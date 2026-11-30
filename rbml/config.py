@@ -12,7 +12,7 @@ class Config:
     # Game
     # Default: the pinned submodule in external/alpharune (ALPHARUNE_DIR overrides)
     alpharune_dir: str = os.environ.get(
-        "ALPHARUNE_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "external", "alpharune"))
+        "ALPHARUNE_DIR", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "external", "alpharune"))
     # Deck pools: each game, the learner and the opponent each get a random deck
     # from their pool. Comma-separated deck names (files in alpharune/decks) or
     # paths to your own deck files, "all" for every alpharune deck, and "-name"

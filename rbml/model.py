@@ -22,10 +22,10 @@ import torch
 def make_model(cfg):
     """The network that matches config.representation."""
     if cfg.representation == "flat":
-        from model_flat import FlatMLP
+        from rbml.model_flat import FlatMLP
         return FlatMLP()
     if cfg.representation == "tokens":
-        from model_tokens import TokenAttention
+        from rbml.model_tokens import TokenAttention
         return TokenAttention(cross_attention=cfg.cross_attention)
     raise ValueError(f"unknown representation {cfg.representation!r}")
 

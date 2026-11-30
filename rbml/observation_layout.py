@@ -7,7 +7,7 @@ Two kinds of constants:
 Positions come from alpharune's src/ml/feature_extractor.h (the `layout` namespace)
 and from counting the fields written by extractPlayerFeatures.
 """
-import riftbound_py
+from rbml import riftbound_py
 
 # ─── Sizes reported by the engine ────────────────────────────────────────────
 STATE_SIZE = riftbound_py.Env.observation_size()               # 10944

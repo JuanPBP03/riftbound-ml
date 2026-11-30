@@ -13,7 +13,7 @@ import sys
 import time
  
 import numpy as np
-import riftbound_py
+from rbml import riftbound_py
  
 ALPHARUNE = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/alpharune")
 N_GAMES = int(sys.argv[2]) if len(sys.argv) > 2 else 50

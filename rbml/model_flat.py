@@ -10,8 +10,8 @@ limitation the token model is meant to fix.
 import torch
 import torch.nn as nn
 
-from model import squash
-from observation_layout import ACTION_FEATURE_SIZE, MAX_ACTIONS, STATE_SIZE
+from rbml.model import squash
+from rbml.observation_layout import ACTION_FEATURE_SIZE, MAX_ACTIONS, STATE_SIZE
 
 STATE_SUMMARY_SIZE = 256
 ACTION_SUMMARY_SIZE = 64

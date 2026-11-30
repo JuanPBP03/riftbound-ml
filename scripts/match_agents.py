@@ -18,10 +18,10 @@ import random
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-import riftbound_py
+from rbml import riftbound_py
 
-from config import Config
-from env import deck_pool
+from rbml.config import Config
+from rbml.env import deck_pool
 
 
 def play_game(agent_p1, agent_p2, deck1, deck2, seed, max_decisions):

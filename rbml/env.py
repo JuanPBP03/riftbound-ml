@@ -20,9 +20,9 @@ import glob
 import os
 import random
 
-import riftbound_py
+from rbml import riftbound_py
 
-from observation import build_observation
+from rbml.observation import build_observation
 
 
 def compute_reward(done, outcome):

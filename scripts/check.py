@@ -12,7 +12,7 @@ import tempfile
 import numpy as np
 import torch
 
-from config import Config
+from rbml.config import Config
 
 REPRESENTATIONS = ["flat", "tokens"]
 
@@ -28,8 +28,8 @@ def run_check(name, check_function):
 
 
 def check_env(representation):
-    from env import RiftboundEnv
-    from observation_layout import ACTION_FEATURE_SIZE, MAX_ACTIONS
+    from rbml.env import RiftboundEnv
+    from rbml.observation_layout import ACTION_FEATURE_SIZE, MAX_ACTIONS
     env = RiftboundEnv(Config(representation=representation), seed=1)
     observation = env.reset()
     assert observation["actions"].shape == (MAX_ACTIONS, ACTION_FEATURE_SIZE), \
@@ -58,10 +58,10 @@ def check_pointers(observation):
 
 
 def check_model(representation):
-    from buffer import to_tensors
-    from env import RiftboundEnv
-    from model import make_model
-    from observation_layout import MAX_ACTIONS
+    from rbml.buffer import to_tensors
+    from rbml.env import RiftboundEnv
+    from rbml.model import make_model
+    from rbml.observation_layout import MAX_ACTIONS
     cfg = Config(representation=representation)
     env = RiftboundEnv(cfg, seed=2)
     observation = to_tensors([env.reset(), env.reset()], "cpu")   # a batch of 2

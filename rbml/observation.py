@@ -13,7 +13,7 @@ hidden from the player can leak in.
 """
 import numpy as np
 
-import observation_layout as layout   # positions, column names, limits
+from rbml import observation_layout as layout   # positions, column names, limits
 
 
 # ─── Entry point ─────────────────────────────────────────────────────────────
