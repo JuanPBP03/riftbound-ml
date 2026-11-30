@@ -63,6 +63,10 @@ class Config:
     device: str = "auto"            # "auto" (GPU if available), "cpu", or "cuda"
     init_model: str = ""            # path to a saved model to continue from ("" = start fresh)
     run_dir: str = "runs"
+    # Name of this run's folder: runs/<run_name>_<date-time>, e.g.
+    # runs/tokens_text_seed2_2026-11-30_1442 ("" = runs/run_<date-time>).
+    # The date-time keeps two runs with the same name from overwriting each other.
+    run_name: str = ""
     save_every: int = 20            # updates between checkpoints
 
 

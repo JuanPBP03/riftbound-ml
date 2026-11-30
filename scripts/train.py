@@ -29,7 +29,7 @@ def train(cfg: Config):
     else:
         device = torch.device(cfg.device)
     print(f"training on: {device}, representation: {cfg.representation}")
-    run_dir = os.path.join(cfg.run_dir, f"run_{int(time.time())}")
+    run_dir = os.path.join(cfg.run_dir, f"{cfg.run_name or 'run'}_{time.strftime('%Y-%m-%d_%H%M%S')}")
     os.makedirs(run_dir, exist_ok=True)
     with open(os.path.join(run_dir, "config.json"), "w") as config_file:
         json.dump(dataclasses.asdict(cfg), config_file, indent=2)
