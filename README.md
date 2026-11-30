@@ -32,13 +32,22 @@ the scripts can import it from any folder, and edits to `rbml/` take effect imme
 
 Already cloned without `--recursive`? Run `git submodule update --init`.
 
+### Google Colab
+
+Open `colab.ipynb` in Colab (*File → Open notebook → GitHub*) and run the cells in order.
+It clones the repo, runs `setup.sh --cache` with the build cached on your Google Drive
+(the first session builds for ~15 minutes, later ones reuse it), and saves training runs
+to Drive so they survive disconnects.
+
 ## Training
 
-Settings live in `config.py` (deck pools, opponent, model, PPO parameters). Edit the
-defaults, or override them in code:
+Settings live in `rbml/config.py` (deck pools, opponent, model, PPO parameters). Edit
+the defaults there, or override any of them on the command line with `--name value`:
 
 ```bash
 python scripts/train.py
+python scripts/train.py --representation tokens --opponent scripted --seed 2
+python scripts/train.py --help                      # every setting
 tensorboard --logdir runs        # then open http://localhost:6006
 ```
 

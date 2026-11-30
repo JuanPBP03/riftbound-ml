@@ -1,24 +1,44 @@
 #!/usr/bin/env bash
-# One-time setup on a new machine (Ubuntu / WSL). Run from the repo folder,
-# inside the Python environment you want to use (venv or conda):
+# One-time setup on a new machine (Ubuntu / WSL / Google Colab). Run from the
+# repo folder, inside the Python environment you want to use (venv or conda):
 #
-#     ./setup.sh               # everything
-#     ./setup.sh --no-apt      # skip the system packages (no sudo, or already installed)
+#     ./setup.sh                      # everything
+#     ./setup.sh --no-apt             # skip the system packages (already installed)
+#     ./setup.sh --cache <folder>     # reuse a previous build stored in <folder>
 #
 # Steps: alpharune submodule → system packages → Python packages → build the
 # C++ module (riftbound_py) and alpharune's riftbound program → check.py.
-# Install PyTorch yourself first (see README: the right build depends on your GPU).
-# Safe to run again; later runs only rebuild what changed.
+# Install PyTorch yourself first (see README: the right build depends on your
+# GPU; Colab already has it). Safe to run again; later runs only rebuild what
+# changed.
+#
+# --cache: the build takes several minutes, and on Colab every new session
+# starts from nothing. With a cache folder (e.g. on Google Drive), the finished
+# module and program are saved there after building, and later sessions copy
+# them back instead of building. The cache is keyed by everything that must
+# match: the native/ code, the alpharune commit, the Python version and the
+# Ubuntu version – change any of these and it builds again.
 set -euo pipefail
 cd "$(dirname "$0")"
 
+APT=1
+CACHE=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --no-apt) APT=0; shift ;;
+        --cache)  CACHE="$2"; shift 2 ;;
+        *) echo "unknown option $1"; exit 1 ;;
+    esac
+done
+
 # Run as yourself, not with sudo: sudo leaves your Python environment (so the
 # packages would go to the wrong Python) and makes root-owned build files.
-# The script asks for sudo itself, only for apt-get.
-if [[ $EUID -eq 0 ]]; then
+# Exception: Colab, where everything runs as root anyway.
+if [[ $EUID -eq 0 && -z "${COLAB_RELEASE_TAG:-}" ]]; then
     echo "Don't run setup.sh with sudo – run ./setup.sh (it uses sudo only for apt-get)."
     exit 1
 fi
+SUDO=$([[ $EUID -eq 0 ]] && echo "" || echo "sudo")
 
 # The Python to install into: the active venv/conda environment's.
 PYTHON=$(command -v python || command -v python3 || true)
@@ -26,7 +46,7 @@ if [[ -z "$PYTHON" ]]; then
     echo "No python found. Activate your environment first (conda activate … / source .venv/bin/activate)."
     exit 1
 fi
-if [[ -z "${VIRTUAL_ENV:-}${CONDA_PREFIX:-}" ]]; then
+if [[ -z "${VIRTUAL_ENV:-}${CONDA_PREFIX:-}${COLAB_RELEASE_TAG:-}" ]]; then
     echo "!! No venv or conda environment is active – installing into $PYTHON."
     echo "   (Ubuntu's own python usually refuses pip installs; activate an environment first.)"
 fi
@@ -38,29 +58,61 @@ step "1/5  alpharune (pinned submodule)"
 git submodule update --init --recursive
 echo "alpharune at commit $(git -C external/alpharune rev-parse --short HEAD)"
 
-if [[ "${1:-}" != "--no-apt" ]]; then
-    step "2/5  system packages (needs sudo)"
-    sudo apt-get update
-    sudo apt-get install -y build-essential cmake ninja-build git python3-dev python3-venv \
-                            libboost-all-dev nlohmann-json3-dev
+# Is there a usable cached build?
+CACHED=""
+if [[ -n "$CACHE" ]]; then
+    python_tag=$("$PYTHON" -c 'import sys; print(f"py{sys.version_info.major}{sys.version_info.minor}")')
+    ubuntu_tag="ubuntu$(. /etc/os-release && echo "$VERSION_ID")"
+    native_tag=$(git rev-parse --short HEAD:native)            # changes when native/ changes
+    engine_tag=$(git -C external/alpharune rev-parse --short HEAD)
+    CACHED="$CACHE/build_${native_tag}_${engine_tag}_${python_tag}_${ubuntu_tag}"
+    if [[ -n "$(git status --porcelain native)" ]]; then
+        echo "native/ has uncommitted changes – not using the cache for this build."
+        CACHED=""
+    fi
+fi
+HAVE_CACHED_BUILD=$([[ -n "$CACHED" && -d "$CACHED" ]] && echo 1 || echo 0)
+
+if [[ $APT -eq 1 ]]; then
+    step "2/5  system packages"
+    $SUDO apt-get update -qq
+    if [[ $HAVE_CACHED_BUILD -eq 1 ]]; then
+        # Only the libraries the finished programs need at run time.
+        $SUDO apt-get install -y -qq libboost-context-dev libboost-program-options-dev
+    else
+        $SUDO apt-get install -y -qq build-essential cmake ninja-build git python3-dev python3-venv \
+                                     libboost-all-dev nlohmann-json3-dev
+    fi
 else
     step "2/5  system packages: skipped"
 fi
 
 step "3/5  Python packages"
-"$PYTHON" -m pip install -r requirements.txt
-"$PYTHON" -m pip install -e .          # makes `import rbml` work from any folder
+"$PYTHON" -m pip install -q -r requirements.txt
+"$PYTHON" -m pip install -q -e .          # makes `import rbml` work from any folder
 if ! "$PYTHON" -c "import torch" 2>/dev/null; then
     echo "!! PyTorch is not installed in this environment – see README, then run ./setup.sh again."
     exit 1
 fi
 
-step "4/5  build (first time: downloads OpenSpiel, takes several minutes)"
-cmake -S native -B build_py -G Ninja \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DPython_EXECUTABLE="$PYTHON" \
-      -Dpybind11_DIR="$("$PYTHON" -m pybind11 --cmakedir)"
-cmake --build build_py --target riftbound_py riftbound
+if [[ $HAVE_CACHED_BUILD -eq 1 ]]; then
+    step "4/5  build: using the cached build in $CACHED"
+    mkdir -p build_py/alpharune
+    cp "$CACHED"/riftbound_py*.so build_py/
+    cp "$CACHED"/riftbound build_py/alpharune/
+else
+    step "4/5  build (first time: downloads OpenSpiel, takes several minutes)"
+    cmake -S native -B build_py -G Ninja \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DPython_EXECUTABLE="$PYTHON" \
+          -Dpybind11_DIR="$("$PYTHON" -m pybind11 --cmakedir)"
+    cmake --build build_py --target riftbound_py riftbound
+    if [[ -n "$CACHED" ]]; then
+        mkdir -p "$CACHED"
+        cp build_py/riftbound_py*.so build_py/alpharune/riftbound "$CACHED"/
+        echo "saved the build to $CACHED"
+    fi
+fi
 
 # Put the module inside the rbml package (`from rbml import riftbound_py`),
 # as a link, so rebuilding updates it automatically.

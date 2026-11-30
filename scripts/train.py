@@ -1,6 +1,7 @@
 """Training: wires the other files together.
 
-    PYTHONPATH=<folder with riftbound_py> python train.py
+    python scripts/train.py                                   # settings from rbml/config.py
+    python scripts/train.py --representation tokens --seed 2  # any setting overridden
     tensorboard --logdir runs
 """
 import dataclasses
@@ -14,7 +15,7 @@ import torch
 from torch.utils.tensorboard import SummaryWriter
 
 from rbml.buffer import RolloutBuffer, to_tensors
-from rbml.config import Config
+from rbml.config import Config, config_from_command_line
 from rbml.env import RiftboundEnv, step_games
 from rbml.model import make_model
 from rbml.ppo import compute_advantages, policy, ppo_update
@@ -105,4 +106,4 @@ def train(cfg: Config):
 
 
 if __name__ == "__main__":
-    train(Config())
+    train(config_from_command_line())

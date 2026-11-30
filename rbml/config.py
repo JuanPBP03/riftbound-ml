@@ -3,6 +3,8 @@
 A copy of these values is saved into each run's folder (config.json), so you
 always know which settings produced which results.
 """
+import argparse
+import dataclasses
 import os
 from dataclasses import dataclass
 
@@ -62,3 +64,21 @@ class Config:
     init_model: str = ""            # path to a saved model to continue from ("" = start fresh)
     run_dir: str = "runs"
     save_every: int = 20            # updates between checkpoints
+
+
+def config_from_command_line(argv=None):
+    """Config defaults, with any setting overridden on the command line:
+
+        python scripts/train.py --representation tokens --opponent scripted --seed 2
+
+    Every field of Config is an option with the same name (true/false for
+    switches). Settings you don't give keep the defaults above."""
+    parser = argparse.ArgumentParser(description="Settings not given keep their defaults in rbml/config.py.")
+    for field in dataclasses.fields(Config):
+        if field.type in (bool, "bool"):
+            parse = lambda text: {"true": True, "false": False}[text.lower()]
+        else:
+            parse = {"int": int, "float": float, "str": str}.get(field.type, field.type)
+        parser.add_argument(f"--{field.name}", type=parse, metavar=field.name.upper())
+    given = {name: value for name, value in vars(parser.parse_args(argv)).items() if value is not None}
+    return dataclasses.replace(Config(), **given)
