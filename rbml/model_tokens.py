@@ -189,7 +189,7 @@ class TokenAttention(nn.Module):
         return board_view
 
     def encode_actions(self, actions):
-        """Each action's 25 features: card ids embedded, the rest squashed."""
+        """Each option row: card ids embedded, the rest squashed."""
         card_ids = actions[..., layout.ACTION_CARD_ID_POSITIONS]
         embedded = self.card_embedding(card_ids).flatten(-2)
         numbers = squash(actions[..., self.action_number_positions])

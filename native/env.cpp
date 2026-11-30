@@ -43,10 +43,13 @@
 #include "core/events.h"
 #include "engine/game_engine.h"
 #include "engine/knowledge_tracker.h"
+#include "engine/prompt_description.h"
 #include "ml/feature_extractor.h"
 #include "rules/deck_validator.h"
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <map>
 #include <memory>
 #include <random>
@@ -187,6 +190,107 @@ CardDefId attachedGear(const GameState& state, const GameObject& unit) {
 
 int64_t objectIdOrMinusOne(GameObjectId id) {
     return id == kInvalidId ? -1 : static_cast<int64_t>(id.raw());
+}
+
+// ─── Our own action rows (legal_action_rows) ─────────────────────────────────
+// alpharune's ML features (featurizeAction, 25 numbers) leave out the answer of
+// a card's question (yes / no, a mode, a place), which cards a mulligan sets
+// aside and what a chosen non-unit object is, so many options came out
+// identical. These rows are built here from each Intent and the decision's
+// Prompt instead. Card ids follow the observation's convention (1..2048,
+// 0 = none or not visible to the deciding player).
+
+constexpr int kNumIntentTypes = static_cast<int>(IntentType::Concede) + 1;   // 22
+constexpr int kNumPromptKinds = static_cast<int>(PromptKind::Count);           // 37
+const std::vector<std::string> kRoleNames = {"action", "yes", "no", "value", "object",
+                                             "named_card", "chain_item"};
+const std::vector<std::string> kPlaceNames = {"base", "battlefield_1", "battlefield_2",
+                                              "battlefield_3", "battlefield_4"};
+// Where a chosen object is (zones grouped by what matters for a choice)
+const std::vector<std::string> kZoneNames = {"hand", "base", "battlefield", "trash", "chain",
+                                             "deck", "other"};
+const std::vector<std::string> kPlaySourceNames = {"hand", "trash", "banishment", "champion_zone",
+                                                   "hidden", "chain", "main_deck"};
+
+std::vector<std::string> actionRowColumns() {
+    std::vector<std::string> c;
+    for (int i = 0; i < kNumIntentTypes; ++i) c.push_back(std::string("type_") + toString(static_cast<IntentType>(i)));
+    for (int i = 0; i < kNumPromptKinds; ++i) {
+        std::string kind = toString(static_cast<PromptKind>(i));
+        std::replace(kind.begin(), kind.end(), ' ', '_');
+        c.push_back("prompt_" + kind);
+    }
+    for (const auto& r : kRoleNames) c.push_back("role_" + r);
+    c.push_back("value");               // the answer's number (a mode, X, ...), -1 = none
+    c.push_back("declines");            // 1 for the "no" of a yes/no
+    c.push_back("ability_index");       // which of the source's activated abilities (0 = first)
+    for (const auto& p : kPlaceNames) c.push_back("place_" + p);   // where it puts something
+    for (const char* id : {"card_id", "ability_source_id", "target1_id", "target2_id", "moved_unit_id",
+                           "chosen_object_id", "named_card_id", "mulligan1_id", "mulligan2_id",
+                           "asking_card_id", "granted_ability_id"})
+        c.push_back(id);
+    c.push_back("chosen_mine");         // the chosen object is the deciding player's
+    c.push_back("chosen_exhausted");
+    for (const auto& z : kZoneNames) c.push_back("chosen_in_" + z);
+    c.push_back("alternative_cost");
+    c.push_back("location_cost");
+    for (const auto& p : kPlaySourceNames) c.push_back("played_from_" + p);
+    return c;
+}
+
+// Object ids per action (-1 = none), for pointers and for splitting choices
+// into steps (rbml/choices.py).
+const std::vector<std::string> kActionObjectColumns = {
+    "source", "target1", "target2", "moved_unit", "chosen", "asking", "mulligan1", "mulligan2"};
+
+int zoneGroup(ZoneType zone) {
+    switch (zone) {
+        case ZoneType::Hand: return 0;
+        case ZoneType::Base: return 1;
+        case ZoneType::BattlefieldZone: return 2;
+        case ZoneType::Trash: return 3;
+        case ZoneType::Chain: return 4;
+        case ZoneType::MainDeck: case ZoneType::RuneDeck: return 5;
+        default: return 6;
+    }
+}
+
+// 0 = base, 1..4 = battlefield slot 1..4 (a battlefield's id is its slot), -1 = none.
+int placeOf(const std::optional<LocationId>& where) {
+    if (!where.has_value()) return -1;
+    if (std::holds_alternative<BaseLocation>(*where)) return 0;
+    const auto& bf = std::get<BattlefieldLocation>(*where);
+    const int slot = static_cast<int>(bf.id.raw());
+    return slot >= 0 && slot < 4 ? slot + 1 : -1;
+}
+
+// The place a "where" answer names, read from the asking code's label: alpharune
+// numbers these answers differently from card to card ("Base", "Battlefield #1",
+// "... battlefield #0", or the battlefield's name), so the words are the one
+// consistent source.
+int placeFromLabel(const GameState& state, const std::string& label) {
+    std::string lower = label;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch) { return std::tolower(ch); });
+    const auto hash = lower.rfind('#');
+    if (hash != std::string::npos && hash + 1 < lower.size() && std::isdigit(static_cast<unsigned char>(lower[hash + 1]))) {
+        const int slot = std::stoi(lower.substr(hash + 1));
+        return slot >= 0 && slot < 4 ? slot + 1 : -1;
+    }
+    for (size_t i = 0; i < state.battlefields.size() && i < 4; ++i) {
+        const GameObjectId card = state.battlefields[i].card_object_id;
+        if (card != kInvalidId && state.objectExists(card)) {
+            const std::string name = state.getObject(card).name.get();
+            if (!name.empty() && label.find(name) != std::string::npos) return static_cast<int>(i) + 1;
+        }
+    }
+    if (lower.find("base") != std::string::npos) return 0;
+    return -1;
+}
+
+float visibleCard(const GameState& state, GameObjectId id, PlayerId viewer) {
+    if (id == kInvalidId || !state.objectExists(id) || !knowledge::identityVisible(state, id, viewer))
+        return 0.0f;
+    return cardIdOrZero(state.getObject(id).card_def_id);
 }
 
 }  // namespace
@@ -419,6 +523,114 @@ public:
         return out;
     }
 
+    // Our own featurization of every legal action (see actionRowColumns()):
+    // (features float32 (num_legal, len(action_row_columns())),
+    //  object ids int64 (num_legal, len(action_object_columns())), -1 = none).
+    std::pair<py::array_t<float>, py::array_t<int64_t>> legal_action_rows() const {
+        const auto columns = actionRowColumns();
+        const int n = num_legal();
+        const size_t num_columns = columns.size(), num_objects = kActionObjectColumns.size();
+        py::array_t<float> features({static_cast<size_t>(n), num_columns});
+        py::array_t<int64_t> objects({static_cast<size_t>(n), num_objects});
+        if (n == 0) return {features, objects};
+        std::fill_n(features.mutable_data(), static_cast<size_t>(n) * num_columns, 0.0f);
+        std::fill_n(objects.mutable_data(), static_cast<size_t>(n) * num_objects, int64_t{-1});
+
+        const StepResult& step = engine().currentStep();
+        const GameState& state = engine().state();
+        const PlayerId who = step.perspective;
+        const PromptDescription prompt = describePrompt(state, step.prompt, step.legal, who, cards().db);
+        std::vector<const OptionDescription*> option_of(static_cast<size_t>(n), nullptr);
+        for (const auto& option : prompt.options)
+            if (option.index < static_cast<size_t>(n)) option_of[option.index] = &option;
+        const GameObjectId asking = prompt.source_card != kInvalidId ? step.prompt.source : kInvalidId;
+
+        auto col = [&](const std::string& name) {
+            return static_cast<size_t>(std::find(columns.begin(), columns.end(), name) - columns.begin());
+        };
+        const size_t type0 = col(columns[0]), prompt0 = kNumIntentTypes, role0 = col("role_action");
+        const size_t value_col = col("value"), declines_col = col("declines"), place0 = col("place_base");
+        const size_t zone0 = col("chosen_in_hand"), source0 = col("played_from_hand");
+
+        for (int i = 0; i < n; ++i) {
+            const Intent& intent = step.legal[static_cast<size_t>(i)];
+            float* row = features.mutable_data() + static_cast<size_t>(i) * num_columns;
+            int64_t* obj = objects.mutable_data() + static_cast<size_t>(i) * num_objects;
+            auto first = [](const std::vector<GameObjectId>& v, size_t k) { return v.size() > k ? v[k] : GameObjectId{}; };
+
+            row[type0 + static_cast<size_t>(intent.type)] = 1.0f;
+            const int kind = static_cast<int>(prompt.kind);
+            if (kind >= 0 && kind < kNumPromptKinds) row[prompt0 + static_cast<size_t>(kind)] = 1.0f;
+            const OptionDescription* option = option_of[static_cast<size_t>(i)];
+            row[role0 + (option ? static_cast<size_t>(option->role) : 0)] = 1.0f;
+            row[value_col] = static_cast<float>(intent.chosen_value.value_or(-1));
+            row[declines_col] = intent.declines ? 1.0f : 0.0f;
+            row[col("ability_index")] = static_cast<float>(intent.ability_index);
+
+            // Where the action puts something
+            int place = placeOf(intent.play_location);
+            if (place < 0) place = placeOf(intent.move_destination);
+            if (place < 0 && intent.chosen_battlefield != kInvalidId && intent.chosen_battlefield.raw() < 4)
+                place = static_cast<int>(intent.chosen_battlefield.raw()) + 1;
+            if (place < 0 && prompt.kind == PromptKind::Location)
+                place = placeFromLabel(state, intent.choice_label);
+            if (place >= 0) row[place0 + static_cast<size_t>(place)] = 1.0f;
+
+            const GameObjectId chosen = first(intent.chosen_objects, 0);
+            row[col("card_id")] = visibleCard(state, intent.card, who);
+            row[col("ability_source_id")] = visibleCard(state, intent.ability_source, who);
+            row[col("target1_id")] = visibleCard(state, first(intent.targets, 0), who);
+            row[col("target2_id")] = visibleCard(state, first(intent.targets, 1), who);
+            row[col("moved_unit_id")] = visibleCard(state, first(intent.units_to_move, 0), who);
+            row[col("chosen_object_id")] = visibleCard(state, chosen, who);
+            row[col("named_card_id")] = cardIdOrZero(intent.chosen_card_def);
+            row[col("mulligan1_id")] = visibleCard(state, first(intent.cards_to_mulligan, 0), who);
+            row[col("mulligan2_id")] = visibleCard(state, first(intent.cards_to_mulligan, 1), who);
+            row[col("asking_card_id")] = cardIdOrZero(prompt.source_card);
+            // An ability another card grants (Forge, Gardens, ...): whose logic it is
+            row[col("granted_ability_id")] = cardIdOrZero(intent.granted_ability_def);
+
+            if (chosen != kInvalidId && state.objectExists(chosen)) {
+                const GameObject& o = state.getObject(chosen);
+                row[col("chosen_mine")] = o.controller == who ? 1.0f : 0.0f;
+                row[col("chosen_exhausted")] = o.is_exhausted ? 1.0f : 0.0f;
+                row[zone0 + static_cast<size_t>(zoneGroup(o.zone.get()))] = 1.0f;
+            }
+            row[col("alternative_cost")] = intent.use_alt_play_cost ? 1.0f : 0.0f;
+            row[col("location_cost")] = intent.pay_location_cost ? 1.0f : 0.0f;
+            if (intent.card != kInvalidId)
+                row[source0 + static_cast<size_t>(intent.play_source)] = 1.0f;
+
+            obj[0] = objectIdOrMinusOne(intent.card != kInvalidId ? intent.card : intent.ability_source);
+            obj[1] = objectIdOrMinusOne(first(intent.targets, 0));
+            obj[2] = objectIdOrMinusOne(first(intent.targets, 1));
+            obj[3] = objectIdOrMinusOne(first(intent.units_to_move, 0));
+            obj[4] = objectIdOrMinusOne(chosen);
+            obj[5] = objectIdOrMinusOne(asking);
+            obj[6] = objectIdOrMinusOne(first(intent.cards_to_mulligan, 0));
+            obj[7] = objectIdOrMinusOne(first(intent.cards_to_mulligan, 1));
+        }
+        return {features, objects};
+    }
+
+    static std::vector<std::string> action_row_columns() { return actionRowColumns(); }
+    static std::vector<std::string> action_object_columns() { return kActionObjectColumns; }
+
+    // The asking code's words for each option ("Yes — ...", "Base", ...), for
+    // debugging and for scripts/inspect_choices.py.
+    std::vector<std::string> legal_action_labels() const {
+        const int n = num_legal();
+        std::vector<std::string> labels(static_cast<size_t>(n));
+        if (n == 0) return labels;
+        const StepResult& step = engine().currentStep();
+        const PromptDescription d = describePrompt(engine().state(), step.prompt, step.legal,
+                                                   step.perspective, cards().db);
+        for (const auto& option : d.options)
+            if (option.index < static_cast<size_t>(n))
+                labels[option.index] = option.label.empty() ? option.text : option.label;
+        return labels;
+    }
+
     static std::vector<std::string> unit_columns() { return kUnitColumns; }
 
     // Human-readable description of each legal choice (for the demo and
@@ -548,6 +760,10 @@ PYBIND11_MODULE(riftbound_py, m) {
         .def("legal_action_strings", &Env::legal_action_strings)
         .def("board_units", &Env::board_units, py::arg("player"))
         .def("legal_action_objects", &Env::legal_action_objects)
+        .def("legal_action_rows", &Env::legal_action_rows)
+        .def_static("action_row_columns", &Env::action_row_columns)
+        .def_static("action_object_columns", &Env::action_object_columns)
+        .def("legal_action_labels", &Env::legal_action_labels)
         .def_static("unit_columns", &Env::unit_columns)
         .def("winner", &Env::winner)
         .def("scores", &Env::scores)

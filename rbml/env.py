@@ -162,7 +162,7 @@ class RiftboundEnv:
 
     def _observe(self):
         if self.steps is None:                             # a new decision: split it into steps
-            self.steps = ChoiceSteps(self.game.legal_action_features(), self.game.legal_action_objects())
+            self.steps = ChoiceSteps(*self.game.legal_action_rows())
         return build_observation(self.game, self.learner_seat, self.representation, self.steps)
 
     def _advance(self):

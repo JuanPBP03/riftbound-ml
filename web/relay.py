@@ -97,7 +97,7 @@ class Agent:
             return 0
         # The same steps as in training (choices.py): pick the action, then
         # its targets, until the picks name one of the engine's actions.
-        steps = ChoiceSteps(mirror.game.legal_action_features(), mirror.game.legal_action_objects())
+        steps = ChoiceSteps(*mirror.game.legal_action_rows())
         while True:
             observation = build_observation(mirror.game, seat, self.cfg.representation, steps)
             with torch.no_grad():

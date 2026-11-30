@@ -1,6 +1,6 @@
 """Checks choices.py on real games: splitting a decision into steps must keep
 every engine action reachable, and every path of picks must end at an engine
-action that matches the picks.
+action that matches the picks (targets, or a mulligan's cards).
 
     python tests/test_choices.py --games 100
 
@@ -18,7 +18,7 @@ import random
 from collections import Counter
 
 from rbml import riftbound_py
-from rbml.choices import NO_TARGET, ChoiceSteps
+from rbml.choices import NO_PICK, PICK_OBJECTS, ChoiceSteps
 from rbml.config import Config
 
 
@@ -27,7 +27,7 @@ def all_paths(steps):
     features, _ = steps.options()
     for option in range(len(features)):
         branch = copy.deepcopy(steps)
-        target = branch.option_targets[option]
+        target = branch.option_picks[option]
         row = branch.pick(option)
         picked = [target] if steps.stage >= 1 else []
         if row is not None:
@@ -35,6 +35,9 @@ def all_paths(steps):
         else:
             for later, end_row in all_paths(branch):
                 yield picked + later, end_row
+
+
+SLOTS = sum(PICK_OBJECTS.values(), [])
 
 
 def main():
@@ -53,23 +56,22 @@ def main():
             num_legal = game.num_legal()
             if num_legal > 1:
                 decisions += 1
-                objects = game.legal_action_objects()
-                steps = ChoiceSteps(game.legal_action_features(), objects)
+                features, objects = game.legal_action_rows()
+                steps = ChoiceSteps(features, objects)
                 reached = set()
                 for picked, row in all_paths(steps):
                     reached.add(row)
-                    row_targets = {int(t) for t in objects[row][1:3] if t != NO_TARGET}
-                    picked_targets = {int(t) for t in picked if t != NO_TARGET}
+                    row_targets = {int(t) for t in objects[row][SLOTS] if t != NO_PICK}
+                    picked_targets = {int(t) for t in picked if t != NO_PICK}
                     if picked_targets - row_targets:
                         problems += 1
                         print(f"game {game_number}: picked {picked_targets} but row {row} targets {row_targets}")
                 missing = set(range(num_legal)) - reached
                 # Rows identical in everything shown are interchangeable; only
                 # report a missing row if no reached row looks the same.
-                features = game.legal_action_features()
                 for row in missing:
                     if not any((features[row] == features[other]).all() and
-                               (objects[row][1:3] == objects[other][1:3]).all() for other in reached):
+                               (objects[row][SLOTS] == objects[other][SLOTS]).all() for other in reached):
                         problems += 1
                         print(f"game {game_number}: engine row {row} cannot be reached")
                 engine_sizes[min(num_legal, 100)] += 1

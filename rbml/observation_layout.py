@@ -8,14 +8,15 @@ Positions come from alpharune's src/ml/feature_extractor.h (the `layout` namespa
 and from counting the fields written by extractPlayerFeatures.
 """
 from rbml import riftbound_py
-from rbml.choices import STAGE_COLUMNS
+from rbml.choices import FEATURE_COLUMNS, OBJECT_COLUMNS, STAGE_COLUMNS
 
 # ─── Sizes reported by the engine ────────────────────────────────────────────
 STATE_SIZE = riftbound_py.Env.observation_size()               # 10944
-ENGINE_ACTION_FEATURE_SIZE = riftbound_py.Env.action_feature_size()   # 25, from alpharune
-# Each option row: alpharune's 25 features + which step of the choice this is
-# (choices.py: action / first target / second target, and "more to choose").
-ACTION_FEATURE_SIZE = ENGINE_ACTION_FEATURE_SIZE + len(STAGE_COLUMNS)  # 29
+# Each option row: our action features (Env.legal_action_rows(); the column
+# names come from native/env.cpp, actionRowColumns) + which step of the choice
+# this is (choices.py: action / first pick / second pick, and "more to choose").
+ACTION_COLUMNS = list(FEATURE_COLUMNS) + STAGE_COLUMNS
+ACTION_FEATURE_SIZE = len(ACTION_COLUMNS)                       # 101 + 4 = 105
 MAX_ACTIONS = 64
 CARD_VOCAB = 2048                                              # card ids are 1..2048, 0 = none
 
@@ -58,7 +59,7 @@ BATTLEFIELD_COUNT = 10927
 ZONE_LISTS = 470                    # five lists of 2048 counts: position i holds card id i+1
 ZONE_NAMES = ["my deck", "my trash", "my banishment", "opponent trash", "opponent banishment"]
 
-ACTION_CARD_ID_POSITIONS = [14, 15, 16, 17, 21, 22, 23]   # card ids inside the 25 action features
+ACTION_CARD_ID_POSITIONS = [i for i, name in enumerate(ACTION_COLUMNS) if name.endswith("_id")]   # 10 card ids
 
 
 # ─── 2. Token tables (token mode) ────────────────────────────────────────────
@@ -97,7 +98,9 @@ TOKEN_TYPES = {
 }
 
 # Pointers: for each action, which units-row it involves in each of these roles (-1 = none)
-POINTER_ROLES = ["source", "target1", "target2", "moved1", "moved2", "chosen"]
+# (object columns of Env.legal_action_rows(); the mulligan cards are in hand, not units)
+POINTER_ROLES = ["source", "target1", "target2", "moved_unit", "chosen", "asking"]
+POINTER_OBJECT_POSITIONS = [OBJECT_COLUMNS.index(role) for role in POINTER_ROLES]
 
 
 def card_id_columns(columns):

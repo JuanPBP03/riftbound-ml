@@ -143,15 +143,16 @@ def zone_card_rows(flat):
 
 
 def action_pointers(steps, unit_object_ids):
-    """For each option and each role (source, targets, moved units,
-    chosen object): the row in 'units' of the unit involved, or -1.
+    """For each option and each role (layout.POINTER_ROLES: source, targets,
+    moved unit, chosen object, the unit asking the question): the row in
+    'units' of the unit involved, or -1.
     Matching uses the engine's object ids, so it picks the exact unit even
     when two copies of the same card are on the board."""
     row_of_object = {int(object_id): row for row, object_id in enumerate(unit_object_ids)}
     pointers = np.full((layout.MAX_ACTIONS, len(layout.POINTER_ROLES)), -1, dtype=np.int64)
     _, option_objects = steps.options()
     for action_index, object_ids in enumerate(option_objects[:layout.MAX_ACTIONS]):
-        for role, object_id in enumerate(object_ids):
+        for role, object_id in enumerate(object_ids[layout.POINTER_OBJECT_POSITIONS]):
             pointers[action_index, role] = row_of_object.get(int(object_id), -1)
     return pointers
 
@@ -166,7 +167,7 @@ def one_hot(index, size):
 
 
 def legal_actions(steps):
-    """The current step's options (alpharune's 25 features + the step columns),
+    """The current step's options (our action features + the step columns),
     padded to 64 rows, and a mask of the real rows.
 
     Rarely there are more than 64 options in one step (e.g. "name a tag"

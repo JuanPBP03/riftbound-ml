@@ -5,34 +5,46 @@ units B and D" is one row, and with 20 units on the board Singularity alone is
 211 rows. Here the list is split into steps, and the agent picks one step at a
 time:
 
-    1. which action:        play Singularity / play Lonely Poro / move ... / end turn
-    2. its first target:    none / A / B / C / D            (only if it has targets)
-    3. its second target:   none / C / D                    (only if it has two)
+    1. which action:   play Singularity / play Lonely Poro / move ... / end turn
+    2. first pick:     none / A / B / C / D            (only if there is one to make)
+    3. second pick:    none / C / D                    (only if there is one to make)
 
-Each step is an ordinary decision for the agent (an observation, a few options,
-a pick). The engine is not touched until the steps add up to exactly one of its
-own rows; that row's index is then played. So the engine still decides what is
-legal, and nothing about the rules changes.
+The picks are an action's two targets, or for a mulligan the (up to) two cards
+set aside. Each step is an ordinary decision for the agent (an observation, a
+few options, a pick). The engine is not touched until the steps add up to
+exactly one of its own rows; that row's index is then played. So the engine
+still decides what is legal, and nothing about the rules changes.
 
-Order-free targets: alpharune lists a set like {B, D} once (Singularity: "up to
-two units"), so a fixed slot order would make the agent learn alpharune's
-sorting. Where a card never lists a pair in both orders, its targets are treated
-as a set: after picking D, every unit that forms a legal set with D is offered.
-Where both orders are listed (Deathgrip: kill one, pump the other), the targets
-have roles, and the first pick is the first role.
+Order-free picks: alpharune lists a set like {B, D} once (Singularity: "up to
+two units"; a mulligan's two cards), so a fixed slot order would make the agent
+learn alpharune's sorting. Where a group never lists a pair in both orders, its
+picks are treated as a set: after picking D, every unit that forms a legal set
+with D is offered. Where both orders are listed (Deathgrip: kill one, pump the
+other), the picks have roles, and the first pick is the first role.
 
-Only the two target slots are split. Everything else that tells rows apart (the
-card or ability, where a unit is played, which units move, ...) stays in step 1.
+Everything else that tells rows apart (the card or ability, where a unit is
+played, the answer to a question, ...) stays in step 1.
+
+Rows come from Env.legal_action_rows(); columns are looked up by name.
 """
 import numpy as np
 
-# Where the two targets sit in alpharune's 25 action features and in the
-# 6 object columns of Env.legal_action_objects().
-TARGET_FEATURES = [15, 16]       # target card ids
-TARGET_OBJECTS = [1, 2]          # target object ids
-NO_TARGET = -1
+from rbml import riftbound_py
 
-STAGES = ["action", "first target", "second target"]
+FEATURE_COLUMNS = riftbound_py.Env.action_row_columns()
+OBJECT_COLUMNS = riftbound_py.Env.action_object_columns()
+NO_PICK = -1
+
+# The pairs of slots that can be split into steps: (feature columns holding the
+# picks' card ids, object columns holding their object ids).
+PICK_SLOTS = {
+    "targets": (["target1_id", "target2_id"], ["target1", "target2"]),
+    "mulligan": (["mulligan1_id", "mulligan2_id"], ["mulligan1", "mulligan2"]),
+}
+PICK_FEATURES = {kind: [FEATURE_COLUMNS.index(c) for c in f] for kind, (f, _) in PICK_SLOTS.items()}
+PICK_OBJECTS = {kind: [OBJECT_COLUMNS.index(c) for c in o] for kind, (_, o) in PICK_SLOTS.items()}
+
+STAGES = ["action", "first pick", "second pick"]
 # Columns added to every option row: the step (one-hot), and whether picking
 # this option leads to another step.
 STAGE_COLUMNS = ["stage_" + stage.replace(" ", "_") for stage in STAGES] + ["more_to_choose"]
@@ -41,17 +53,18 @@ STAGE_COLUMNS = ["stage_" + stage.replace(" ", "_") for stage in STAGES] + ["mor
 class ChoiceSteps:
     """The current decision, split into steps. Made fresh at every decision.
 
-        steps = ChoiceSteps(features, objects)   # the engine's legal rows
+        steps = ChoiceSteps(*game.legal_action_rows())
         features, objects = steps.options()       # what to show the agent now
         engine_index = steps.pick(option)         # None while more steps follow
     """
 
     def __init__(self, features, objects):
-        self.features = np.asarray(features, dtype=np.float32)    # (num_legal, 25)
-        self.objects = np.asarray(objects, dtype=np.int64)        # (num_legal, 6)
+        self.features = np.asarray(features, dtype=np.float32)    # (num_legal, columns)
+        self.objects = np.asarray(objects, dtype=np.int64)        # (num_legal, object columns)
         self.stage = 0
         self.rows = list(range(len(self.features)))              # engine rows still possible
-        self.first_target = None
+        self.first_pick = None
+        self.kind = "targets"                                    # which slots the picks fill
         self.order_free = False
         self.groups = self._group_by_action()
         self._build_options()
@@ -65,103 +78,120 @@ class ChoiceSteps:
     def pick(self, option):
         """Take option number `option`. Returns the engine row to play once the
         choice is complete, otherwise None (the next step is ready)."""
-        self.rows = self.option_rows[option]
-        if self.stage == 0:
-            self.order_free = self._targets_are_order_free(self.rows)
-        elif self.stage == 1:
-            self.first_target = self.option_targets[option]
-        self.stage += 1
+        self._take(option)
         while True:
-            if len(self.rows) == 1:
-                return self.rows[0]
-            if self.stage >= len(STAGES):
-                return self.rows[0]          # rows that differ in nothing shown: equivalent
+            if len(self.rows) == 1 or self.stage >= len(STAGES):
+                return self.rows[0]          # (rows that still differ in nothing shown are equivalent)
             self._build_options()
             if len(self.option_rows) > 1:
                 return None
-            # Only one way to go on: no decision to make, take it and continue.
-            self.rows = self.option_rows[0]
-            if self.stage == 1:
-                self.first_target = self.option_targets[0]
-            self.stage += 1
+            self._take(0)                    # only one way on: nothing to decide, take it
 
-    # ── Building each step's options ──
+    def _take(self, option):
+        self.rows = self.option_rows[option]
+        if self.stage == 0:
+            self.kind = self._pick_kind(self.rows)
+            self.order_free = self._picks_are_order_free(self.rows)
+        elif self.stage == 1:
+            self.first_pick = self.option_picks[option]
+        self.stage += 1
+
+    # ── Grouping ──
 
     def _group_by_action(self):
-        """Rows that are the same action except for their targets → one group."""
+        """Rows that are the same action except for their picks → one group."""
+        all_pick_features = sum(PICK_FEATURES.values(), [])
+        all_pick_objects = sum(PICK_OBJECTS.values(), [])
         groups = {}
         for row in range(len(self.features)):
             key_features = self.features[row].copy()
-            key_features[TARGET_FEATURES] = 0
+            key_features[all_pick_features] = 0
             key_objects = self.objects[row].copy()
-            key_objects[TARGET_OBJECTS] = NO_TARGET
+            key_objects[all_pick_objects] = NO_PICK
             groups.setdefault((key_features.tobytes(), key_objects.tobytes()), []).append(row)
         return list(groups.values())
 
-    def _targets_are_order_free(self, rows):
-        pairs = {(self.objects[row, 1], self.objects[row, 2]) for row in rows
-                 if self.objects[row, 2] != NO_TARGET}
-        return bool(pairs) and not any((second, first) in pairs for first, second in pairs)
+    def _pick_kind(self, rows):
+        for kind, slots in PICK_OBJECTS.items():
+            if (self.objects[rows][:, slots] != NO_PICK).any():
+                return kind
+        return "targets"
 
-    def _targets_of(self, row):
-        return [self.objects[row, slot] for slot in TARGET_OBJECTS]
+    def _picks_of(self, row):
+        return [self.objects[row, slot] for slot in PICK_OBJECTS[self.kind]]
+
+    def _picks_are_order_free(self, rows):
+        pairs = {tuple(self._picks_of(row)) for row in rows}
+        pairs = {(a, b) for a, b in pairs if b != NO_PICK}
+        return bool(pairs) and not any((b, a) in pairs for a, b in pairs)
+
+    # ── Building each step's options ──
 
     def _build_options(self):
-        option_rows, option_targets = [], []
         if self.stage == 0:
             option_rows = [rows for rows in self.groups if set(rows) & set(self.rows)]
-            option_targets = [None] * len(option_rows)
+            option_picks = [None] * len(option_rows)
         else:
-            by_target = {}
+            by_pick = {}
             for row in self.rows:
-                first, second = self._targets_of(row)
+                first, second = self._picks_of(row)
                 if self.stage == 1:
-                    candidates = [first, second] if self.order_free else [first]
-                    if self.order_free and first == NO_TARGET:
-                        candidates = [NO_TARGET]
-                else:   # second target: whatever completes the row with the first pick
-                    if self.order_free and second == self.first_target and first != NO_TARGET:
+                    if self.order_free and first != NO_PICK:
+                        candidates = [first, second] if second != NO_PICK else [first]
+                    else:
+                        candidates = [first]
+                else:   # second pick: whatever completes the row with the first pick
+                    if self.order_free and second == self.first_pick and first != NO_PICK:
                         candidates = [first]
                     else:
                         candidates = [second]
-                for target in candidates:
-                    if self.order_free and self.stage == 1 and target == NO_TARGET and first != NO_TARGET:
-                        continue
-                    by_target.setdefault(target, []).append(row)
-            option_targets = list(by_target)
-            option_rows = [by_target[target] for target in option_targets]
-        self.option_rows, self.option_targets = option_rows, option_targets
+                for pick in candidates:
+                    by_pick.setdefault(pick, []).append(row)
+            option_picks = list(by_pick)
+            option_rows = [by_pick[pick] for pick in option_picks]
+        self.option_rows, self.option_picks = option_rows, option_picks
         self._build_option_table()
 
     def _build_option_table(self):
-        """One row per option: a representative engine row with the targets set
+        """One row per option: a representative engine row with the picks set
         to what is chosen so far, plus the stage columns."""
         features, objects = [], []
-        for rows, target in zip(self.option_rows, self.option_targets):
+        for rows, pick in zip(self.option_rows, self.option_picks):
             row = rows[0]
             feature_row = self.features[row].copy()
             object_row = self.objects[row].copy()
-            chosen = [] if self.stage == 0 else [self.first_target if self.stage == 2 else target]
-            if self.stage == 2:
-                chosen.append(target)
-            for slot in range(2):
-                object_id = chosen[slot] if slot < len(chosen) else NO_TARGET
-                object_row[TARGET_OBJECTS[slot]] = object_id
-                feature_row[TARGET_FEATURES[slot]] = self._card_of(object_id)
+            if self.stage == 0:
+                chosen = []
+            elif self.stage == 1:
+                chosen = [pick]
+            else:
+                chosen = [self.first_pick, pick]
+            if self.stage > 0:
+                for slot, (feature_col, object_col) in enumerate(zip(PICK_FEATURES[self.kind],
+                                                                     PICK_OBJECTS[self.kind])):
+                    object_id = chosen[slot] if slot < len(chosen) else NO_PICK
+                    object_row[object_col] = object_id
+                    feature_row[feature_col] = self._card_of(object_id)
+            else:   # the action itself: its picks are still to come
+                for kind in PICK_SLOTS:
+                    if len(rows) > 1:
+                        feature_row[PICK_FEATURES[kind]] = 0
+                        object_row[PICK_OBJECTS[kind]] = NO_PICK
             stage_columns = np.zeros(len(STAGE_COLUMNS), dtype=np.float32)
             stage_columns[self.stage] = 1.0
             stage_columns[-1] = 1.0 if len(rows) > 1 else 0.0
             features.append(np.concatenate([feature_row, stage_columns]))
             objects.append(object_row)
-        self.option_features = np.asarray(features, dtype=np.float32)
-        self.option_objects = np.asarray(objects, dtype=np.int64)
+        self.option_features = np.asarray(features, dtype=np.float32).reshape(
+            len(features), len(FEATURE_COLUMNS) + len(STAGE_COLUMNS))
+        self.option_objects = np.asarray(objects, dtype=np.int64).reshape(len(objects), len(OBJECT_COLUMNS))
 
     def _card_of(self, object_id):
-        """The card id the engine's features give this target (0 = none)."""
-        if object_id == NO_TARGET:
+        """The card id the engine's rows give this pick (0 = none / not visible)."""
+        if object_id == NO_PICK:
             return 0.0
-        for slot in range(2):
-            rows = np.nonzero(self.objects[:, TARGET_OBJECTS[slot]] == object_id)[0]
+        for feature_col, object_col in zip(PICK_FEATURES[self.kind], PICK_OBJECTS[self.kind]):
+            rows = np.nonzero(self.objects[:, object_col] == object_id)[0]
             if len(rows):
-                return self.features[rows[0], TARGET_FEATURES[slot]]
+                return self.features[rows[0], feature_col]
         return 0.0

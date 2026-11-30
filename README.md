@@ -85,6 +85,7 @@ Key settings:
 | `python scripts/profile_training.py --representation tokens --device cuda` | where training time goes |
 | `python web/relay.py --run runs/<run> --model model_<n>.pt` | play against a trained agent in the browser (open the address it prints) |
 | `python web/sync_test.py` | checks the browser game and the Python copy stay identical |
+| `python scripts/inspect_choices.py` | shows decisions as the agent sees them, and flags any where different choices look identical |
 | `python tests/test_choices.py` | checks that splitting decisions into steps (card, then targets) keeps every action reachable |
 
 ## Layout
