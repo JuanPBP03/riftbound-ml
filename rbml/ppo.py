@@ -23,6 +23,10 @@ def compute_advantages(buffer, value_after_rollout, done_after_rollout, gamma, g
     value head expected. Works backwards so a win/loss reaches earlier actions."""
     num_steps = buffer.rewards.shape[0]
     advantages = torch.zeros_like(buffer.rewards)
+    # Within one action picked in steps (card, then targets), the next
+    # observation is the same moment of the game: no discounting, and the
+    # credit passes to the earlier picks undiminished (γ = λ = 1 there).
+    continues = buffer.continues_choice.bool()
     running_advantage = 0.0
     for step in reversed(range(num_steps)):
         if step == num_steps - 1:
@@ -32,8 +36,10 @@ def compute_advantages(buffer, value_after_rollout, done_after_rollout, gamma, g
             game_continues = 1.0 - buffer.starts_new_game[step + 1]
             next_value = buffer.values[step + 1]
         # One-step surprise: reward + value of what came next − value predicted now.
-        surprise = buffer.rewards[step] + gamma * next_value * game_continues - buffer.values[step]
-        running_advantage = surprise + gamma * gae_lambda * game_continues * running_advantage
+        step_gamma = torch.where(continues[step], 1.0, gamma)
+        step_lambda = torch.where(continues[step], 1.0, gae_lambda)
+        surprise = buffer.rewards[step] + step_gamma * next_value * game_continues - buffer.values[step]
+        running_advantage = surprise + step_gamma * step_lambda * game_continues * running_advantage
         advantages[step] = running_advantage
     returns = advantages + buffer.values
     return advantages, returns

@@ -85,6 +85,7 @@ Key settings:
 | `python scripts/profile_training.py --representation tokens --device cuda` | where training time goes |
 | `python web/relay.py --run runs/<run> --model model_<n>.pt` | play against a trained agent in the browser (open the address it prints) |
 | `python web/sync_test.py` | checks the browser game and the Python copy stay identical |
+| `python tests/test_choices.py` | checks that splitting decisions into steps (card, then targets) keeps every action reachable |
 
 ## Layout
 
@@ -92,6 +93,7 @@ Key settings:
 rbml/                    the library (imported as `rbml`)
   config.py              all settings
   env.py                 one game from the learner's side (opponent, decks, rewards)
+  choices.py             splits each decision into steps: which action, then its targets
   observation*.py        game state → model input (flat vector or tokens)
   model*.py              the two models: FlatMLP and TokenAttention
   buffer.py, ppo.py      rollout storage and the PPO update

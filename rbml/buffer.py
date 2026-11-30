@@ -26,8 +26,11 @@ class RolloutBuffer:
         self.values = torch.zeros(storage_shape, device=device)
         self.rewards = torch.zeros(storage_shape, device=device)
         self.starts_new_game = torch.zeros(storage_shape, device=device)   # 1 if this observation began a game
+        # 1 if this step only picked part of an action (the next observation is
+        # the same decision's next step; choices.py)
+        self.continues_choice = torch.zeros(storage_shape, device=device)
 
-    def store(self, step, observation, action, log_prob, value, reward, starts_new_game):
+    def store(self, step, observation, action, log_prob, value, reward, starts_new_game, continues_choice):
         for part in self.observations:
             self.observations[part][step] = observation[part]
         self.actions[step] = action
@@ -35,6 +38,7 @@ class RolloutBuffer:
         self.values[step] = value
         self.rewards[step] = reward
         self.starts_new_game[step] = starts_new_game
+        self.continues_choice[step] = continues_choice
 
     def flat_observations(self):
         """Observations with the (step, game) dimensions merged into one."""

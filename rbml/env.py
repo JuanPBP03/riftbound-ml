@@ -22,6 +22,7 @@ import random
 
 from rbml import riftbound_py
 
+from rbml.choices import ChoiceSteps
 from rbml.observation import build_observation
 
 
@@ -68,21 +69,23 @@ def step_games(envs, actions, pool=None):
     (the engine lets go of Python's lock while it works, so e.g. ISMCTS
     opponents search on several CPU cores). Results are the same either way.
 
-    Returns next observations, rewards, dones (lists, one per game) and the
-    summaries of the games that finished."""
+    Returns next observations, rewards, dones, continues_choice (lists, one
+    per game: continues_choice = the step only picked part of an action, see
+    RiftboundEnv.step) and the summaries of the games that finished."""
     def step_one(env, action):
         observation, reward, done = env.step(action)
+        continues_choice = env.last_step_continues_choice
         finished_game = env.last_game if done else None
         if done:
             observation = env.reset()
-        return observation, reward, done, finished_game
+        return observation, reward, done, continues_choice, finished_game
 
     if pool is None:
         results = [step_one(env, action) for env, action in zip(envs, actions)]
     else:
         results = list(pool.map(step_one, envs, actions))
-    observations, rewards, dones, finished = (list(part) for part in zip(*results))
-    return observations, rewards, dones, [game for game in finished if game is not None]
+    observations, rewards, dones, continues, finished = (list(part) for part in zip(*results))
+    return observations, rewards, dones, continues, [game for game in finished if game is not None]
 
 
 def deck_name(deck_path):
@@ -104,6 +107,8 @@ class RiftboundEnv:
         self.engine_errors = 0       # should stay 0
         self.learner_seat = 0        # 0 or 1 this game
         self.last_game = None        # summary of the most recent finished game
+        self.steps = None            # the current decision, split into steps (choices.py)
+        self.last_step_continues_choice = False
 
     def reset(self):
         self.games_played += 1
@@ -115,16 +120,27 @@ class RiftboundEnv:
         else:
             player1_deck, player2_deck = self.opponent_deck, self.learner_deck
         self.game.reset(player1_deck, player2_deck, self.seed * 1_000_003 + self.games_played)
+        self.steps = None
         self._advance()                                    # the opponent may act first
         observation = self._observe()
         self.learner_went_first = bool(self.game.observation(self.learner_seat)[3])   # global field 3: "I started"
         self.decisions_this_game = 0
         return observation
 
-    def step(self, action_index):
+    def step(self, option):
+        """The agent picks `option` from the options it was shown. That may be
+        only part of an action (which card, then its targets – choices.py):
+        then the engine is not touched, the next step's options come back with
+        reward 0, and last_step_continues_choice is True. Once the picks add up
+        to one of the engine's actions, it is played."""
+        engine_index = self.steps.pick(int(option))
+        self.last_step_continues_choice = engine_index is None
+        if engine_index is None:
+            return self._observe(), 0.0, False
+        self.steps = None
         self.decisions_this_game += 1
         try:
-            self.game.step(int(action_index))
+            self.game.step(int(engine_index))
             self._advance()
             done = self.game.done() or self.game.num_decisions() >= self.max_decisions
             outcome = self._outcome() if done else 0.0
@@ -145,7 +161,9 @@ class RiftboundEnv:
         return self._observe(), reward, False
 
     def _observe(self):
-        return build_observation(self.game, self.learner_seat, self.representation)
+        if self.steps is None:                             # a new decision: split it into steps
+            self.steps = ChoiceSteps(self.game.legal_action_features(), self.game.legal_action_objects())
+        return build_observation(self.game, self.learner_seat, self.representation, self.steps)
 
     def _advance(self):
         """Play on until the learner has a real choice (or the game ends):

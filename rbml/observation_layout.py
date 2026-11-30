@@ -8,10 +8,14 @@ Positions come from alpharune's src/ml/feature_extractor.h (the `layout` namespa
 and from counting the fields written by extractPlayerFeatures.
 """
 from rbml import riftbound_py
+from rbml.choices import STAGE_COLUMNS
 
 # ─── Sizes reported by the engine ────────────────────────────────────────────
 STATE_SIZE = riftbound_py.Env.observation_size()               # 10944
-ACTION_FEATURE_SIZE = riftbound_py.Env.action_feature_size()   # 25
+ENGINE_ACTION_FEATURE_SIZE = riftbound_py.Env.action_feature_size()   # 25, from alpharune
+# Each option row: alpharune's 25 features + which step of the choice this is
+# (choices.py: action / first target / second target, and "more to choose").
+ACTION_FEATURE_SIZE = ENGINE_ACTION_FEATURE_SIZE + len(STAGE_COLUMNS)  # 29
 MAX_ACTIONS = 64
 CARD_VOCAB = 2048                                              # card ids are 1..2048, 0 = none
 

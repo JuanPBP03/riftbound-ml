@@ -79,9 +79,10 @@ def profile(cfg, iterations):
                 log_prob = distribution.log_prob(action)
                 actions_on_cpu = action.cpu().tolist()
             with stopwatch("engine + observations"):
-                current_observations, rewards, dones, _ = step_games(envs, actions_on_cpu, pool)
+                current_observations, rewards, dones, continues, _ = step_games(envs, actions_on_cpu, pool)
             buffer.store(step, observation, action, log_prob, value,
-                         torch.tensor(rewards, device=device), starts_new_game)
+                         torch.tensor(rewards, device=device), starts_new_game,
+                         torch.tensor(continues, dtype=torch.float32, device=device))
             with stopwatch("to tensors"):
                 observation = to_tensors(current_observations, device)
             starts_new_game = torch.tensor(dones, dtype=torch.float32, device=device)

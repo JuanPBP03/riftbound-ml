@@ -41,6 +41,7 @@ from rbml import riftbound_py                                                   
 from rbml.config import Config                                             # noqa: E402
 from rbml.model import make_model                                          # noqa: E402
 from rbml.observation import build_observation                             # noqa: E402
+from rbml.choices import ChoiceSteps                                    # noqa: E402
 from rbml.buffer import to_tensors                                         # noqa: E402
 from rbml.env import deck_file, deck_pool                                            # noqa: E402
 from rbml.ppo import policy                                                # noqa: E402
@@ -94,11 +95,17 @@ class Agent:
     def choose(self, mirror, seat):
         if mirror.game.num_legal() == 1:                  # forced move: nothing to decide
             return 0
-        observation = build_observation(mirror.game, seat, self.cfg.representation)
-        with torch.no_grad():
-            distribution, _ = policy(self.model, to_tensors([observation], "cpu"))
-        action = distribution.probs.argmax(-1) if self.greedy else distribution.sample()
-        return int(action[0])
+        # The same steps as in training (choices.py): pick the action, then
+        # its targets, until the picks name one of the engine's actions.
+        steps = ChoiceSteps(mirror.game.legal_action_features(), mirror.game.legal_action_objects())
+        while True:
+            observation = build_observation(mirror.game, seat, self.cfg.representation, steps)
+            with torch.no_grad():
+                distribution, _ = policy(self.model, to_tensors([observation], "cpu"))
+            option = distribution.probs.argmax(-1) if self.greedy else distribution.sample()
+            engine_index = steps.pick(int(option[0]))
+            if engine_index is not None:
+                return engine_index
 
 
 async def play_agent_seat(upstream_url, agent, mirror, agent_seat):

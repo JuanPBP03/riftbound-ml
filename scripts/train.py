@@ -64,11 +64,12 @@ def train(cfg: Config):
                 log_prob = distribution.log_prob(action)
 
             actions_on_cpu = action.cpu().tolist()          # one GPU→CPU copy for all games
-            current_observations, rewards, dones, just_finished = step_games(envs, actions_on_cpu, pool)
+            current_observations, rewards, dones, continues, just_finished = step_games(envs, actions_on_cpu, pool)
             finished_games += just_finished
 
             buffer.store(step, observation, action, log_prob, value,
-                         torch.tensor(rewards, device=device), starts_new_game)
+                         torch.tensor(rewards, device=device), starts_new_game,
+                         torch.tensor(continues, dtype=torch.float32, device=device))
             observation = to_tensors(current_observations, device)
             starts_new_game = torch.tensor(dones, dtype=torch.float32, device=device)
             total_decisions += cfg.num_envs

@@ -1,6 +1,9 @@
 """Builds what the agent sees at one decision.
 
-    build_observation(game, player, representation) → dict of numpy arrays
+    build_observation(game, player, representation, steps) → dict of numpy arrays
+
+`steps` is the current decision split into steps (choices.ChoiceSteps): the
+agent is shown the current step's options, not the engine's full list.
 
 Two representations (config.representation):
     "flat"   – alpharune's 10,944-number vector, unchanged.
@@ -18,29 +21,29 @@ from rbml import observation_layout as layout   # positions, column names, limit
 
 # ─── Entry point ─────────────────────────────────────────────────────────────
 
-def build_observation(game, player, representation):
+def build_observation(game, player, representation, steps):
     if representation == "flat":
-        return build_flat(game, player)
+        return build_flat(game, player, steps)
     if representation == "tokens":
-        return build_tokens(game, player)
+        return build_tokens(game, player, steps)
     raise ValueError(f"unknown representation {representation!r}; use 'flat' or 'tokens'")
 
 
 # ─── Flat mode ───────────────────────────────────────────────────────────────
 
-def build_flat(game, player):
-    actions, mask = legal_actions(game)
+def build_flat(game, player, steps):
+    actions, mask = legal_actions(steps)
     return {"state": game.observation(player), "actions": actions, "mask": mask}
 
 
 # ─── Token mode ──────────────────────────────────────────────────────────────
 
-def build_tokens(game, player):
+def build_tokens(game, player, steps):
     """Every part of a token-mode observation. Each token table comes with a
     matching '<name>_mask' saying which rows are real."""
     flat = game.observation(player)
     units, unit_object_ids = game.board_units(player)
-    actions, mask = legal_actions(game)
+    actions, mask = legal_actions(steps)
 
     tables = {
         "battlefields": battlefield_rows(flat),
@@ -52,7 +55,7 @@ def build_tokens(game, player):
     }
     observation = {"global": global_numbers(flat), "legends": legend_ids(flat),
                    "actions": actions, "mask": mask,
-                   "action_target": action_pointers(game, unit_object_ids)}
+                   "action_target": action_pointers(steps, unit_object_ids)}
     for name, rows in tables.items():
         max_rows, columns = layout.TOKEN_TYPES[name]
         observation[name], observation[f"{name}_mask"] = pad(rows, max_rows, len(columns), name)
@@ -139,14 +142,15 @@ def zone_card_rows(flat):
     return rows
 
 
-def action_pointers(game, unit_object_ids):
-    """For each legal action and each role (source, targets, moved units,
+def action_pointers(steps, unit_object_ids):
+    """For each option and each role (source, targets, moved units,
     chosen object): the row in 'units' of the unit involved, or -1.
     Matching uses the engine's object ids, so it picks the exact unit even
     when two copies of the same card are on the board."""
     row_of_object = {int(object_id): row for row, object_id in enumerate(unit_object_ids)}
     pointers = np.full((layout.MAX_ACTIONS, len(layout.POINTER_ROLES)), -1, dtype=np.int64)
-    for action_index, object_ids in enumerate(game.legal_action_objects()[:layout.MAX_ACTIONS]):
+    _, option_objects = steps.options()
+    for action_index, object_ids in enumerate(option_objects[:layout.MAX_ACTIONS]):
         for role, object_id in enumerate(object_ids):
             pointers[action_index, role] = row_of_object.get(int(object_id), -1)
     return pointers
@@ -161,14 +165,15 @@ def one_hot(index, size):
     return values
 
 
-def legal_actions(game):
-    """The legal actions' 25 features, padded to 64 rows, and a mask of the real rows.
+def legal_actions(steps):
+    """The current step's options (alpharune's 25 features + the step columns),
+    padded to 64 rows, and a mask of the real rows.
 
-    Very rarely (≈0.1% of decisions, with some decks) there are more than 64
-    legal actions – mostly every combination of units that could move
-    together. Then only the first 64 are offered to the agent. Row i is still
-    the engine's action i, so the chosen row can be passed to step() as is."""
-    features = list(game.legal_action_features())[:layout.MAX_ACTIONS]
+    Rarely there are more than 64 options in one step (e.g. "name a tag"
+    lists 137 names). Then only the first 64 are offered; option i is still
+    option i of the step, so the chosen row can be passed to steps.pick()."""
+    option_features, _ = steps.options()
+    features = list(option_features)[:layout.MAX_ACTIONS]
     actions, mask = pad(features, layout.MAX_ACTIONS, layout.ACTION_FEATURE_SIZE, "legal action")
     return actions, mask
 
