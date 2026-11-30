@@ -121,8 +121,11 @@ else
     # pybind11's CMake files, if this Python has the pip package (otherwise
     # CMakeLists.txt downloads pybind11 itself).
     pybind11_dir=$("$PYTHON" -m pybind11 --cmakedir 2>/dev/null || true)
+    # ALPHARUNE_DIR given explicitly: CMake remembers it in build_py, and an
+    # older build folder may still point at a different (unpatched) checkout.
     cmake -S native -B build_py -G Ninja \
           -DCMAKE_BUILD_TYPE=Release \
+          -DALPHARUNE_DIR="$PWD/external/alpharune" \
           -DPython_EXECUTABLE="$PYTHON" \
           ${pybind11_dir:+-Dpybind11_DIR="$pybind11_dir"}
     cmake --build build_py --target riftbound_py riftbound
