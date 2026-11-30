@@ -102,10 +102,13 @@ if [[ $HAVE_CACHED_BUILD -eq 1 ]]; then
     cp "$CACHED"/riftbound build_py/alpharune/
 else
     step "4/5  build (first time: downloads OpenSpiel, takes several minutes)"
+    # pybind11's CMake files, if this Python has the pip package (otherwise
+    # CMakeLists.txt downloads pybind11 itself).
+    pybind11_dir=$("$PYTHON" -m pybind11 --cmakedir 2>/dev/null || true)
     cmake -S native -B build_py -G Ninja \
           -DCMAKE_BUILD_TYPE=Release \
           -DPython_EXECUTABLE="$PYTHON" \
-          -Dpybind11_DIR="$("$PYTHON" -m pybind11 --cmakedir)"
+          ${pybind11_dir:+-Dpybind11_DIR="$pybind11_dir"}
     cmake --build build_py --target riftbound_py riftbound
     if [[ -n "$CACHED" ]]; then
         mkdir -p "$CACHED"

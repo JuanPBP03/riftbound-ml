@@ -21,7 +21,19 @@ if(NOT EXISTS ${ALPHARUNE_DIR}/CMakeLists.txt)
 endif()
 
 find_package(Python COMPONENTS Interpreter Development.Module REQUIRED)
-find_package(pybind11 CONFIG REQUIRED)
+# pybind11: use an installed copy if CMake can find one (pip's, passed in by
+# setup.sh as pybind11_DIR); otherwise download it, so the build doesn't depend
+# on which Python pip installed into.
+find_package(pybind11 CONFIG QUIET)
+if(NOT pybind11_FOUND)
+    message(STATUS "pybind11 not found – downloading it")
+    include(FetchContent)
+    FetchContent_Declare(pybind11
+        GIT_REPOSITORY https://github.com/pybind/pybind11.git
+        GIT_TAG v3.1.0
+        GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(pybind11)
+endif()
 
 # Pull in the engine's build (which also downloads OpenSpiel + abseil).
 # EXCLUDE_FROM_ALL: only what we link is built.
