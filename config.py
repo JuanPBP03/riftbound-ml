@@ -10,7 +10,9 @@ from dataclasses import dataclass
 @dataclass
 class Config:
     # Game
-    alpharune_dir: str = os.environ.get("ALPHARUNE_DIR", os.path.expanduser("~/alpharune"))
+    # Default: the pinned submodule in external/alpharune (ALPHARUNE_DIR overrides)
+    alpharune_dir: str = os.environ.get(
+        "ALPHARUNE_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "external", "alpharune"))
     # Deck pools: each game, the learner and the opponent each get a random deck
     # from their pool. Comma-separated deck names (files in alpharune/decks) or
     # paths to your own deck files, "all" for every alpharune deck, and "-name"
@@ -37,18 +39,18 @@ class Config:
 
     # Training length
     total_steps: int = 200_000      # learner decisions in total
-    num_envs: int = 128               # games played side by side
-    num_steps: int = 64            # decisions per game-slot between updates
+    num_envs: int = 8               # games played side by side
+    num_steps: int = 256            # decisions per game-slot between updates
     # Games stepped in parallel threads (1 = one after another). Worth it when
     # the opponent is slow (ISMCTS/MCTS); about the number of CPU cores.
-    num_threads: int = 12
+    num_threads: int = 1
 
     # PPO
-    learning_rate: float = 1e-3
+    learning_rate: float = 2.5e-4
     gamma: float = 0.995            # how much future reward counts
     gae_lambda: float = 0.95
     update_epochs: int = 4          # passes over each rollout
-    num_minibatches: int = 32
+    num_minibatches: int = 8
     clip_coef: float = 0.2          # limit on how far one update moves the policy
     ent_coef: float = 0.01          # bonus for keeping some randomness
     vf_coef: float = 0.5            # weight of the value loss

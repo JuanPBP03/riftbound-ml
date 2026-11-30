@@ -5,7 +5,7 @@ and plays random moves for both players. Every move is also applied to a copy
 of the game in riftbound_py, started with the same decks and seed. At each
 decision it checks that both agree on whose turn it is and on the legal actions.
 
-    python web/sync_test.py --binary <path to riftbound> --games 5
+    python sync_test.py --games 5
 """
 import argparse
 import asyncio
@@ -86,8 +86,9 @@ async def play_one_game(binary, deck1, deck2, seed, port):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--binary", required=True)
-    parser.add_argument("--decks", default=os.path.expanduser("~/alpharune/decks"))
+    project_folder = os.path.dirname(os.path.abspath(__file__))
+    parser.add_argument("--binary", default=os.path.join(project_folder, "build_py", "alpharune", "riftbound"))
+    parser.add_argument("--decks", default=os.path.join(project_folder, "external", "alpharune", "decks"))
     parser.add_argument("--games", type=int, default=5)
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()

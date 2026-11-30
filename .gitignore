@@ -1,5 +1,17 @@
-build_py
-.vscode/*
+# Build output (setup.sh recreates it)
+build_py/
+rbml/riftbound_py*.so
+
+# Training output: TensorBoard logs and checkpoints (keep the ones you report elsewhere)
+runs/
+*.pt
+replays/
+# Python
 __pycache__/
-runs
-replays
+*.pyc
+.venv/
+venv/
+
+# Editors
+.vscode/
+.idea/

@@ -1,7 +1,6 @@
 """Play against your trained agent in alpharune's web UI.
 
-    python web/relay.py --binary <build folder>/alpharune/riftbound \
-                        --run runs/run_1795998710 --model model_198656.pt
+    python relay.py --run runs/run_1795998710 --model model_198656.pt
     then open  http://127.0.0.1:8080  (you are sent on to /?seat=P1, your seat)
 
 How it works:
@@ -18,7 +17,7 @@ How it works:
     observation from the mirror, asks the model, and sends the choice.
   * The mirror is started with the same decks and seed, and every action –
     yours and the agent's – is applied to it too, so it stays identical to
-    the real game (web/sync_test.py checks this). At every decision the relay
+    the real game (sync_test.py checks this). At every decision the relay
     compares the legal actions of both and warns loudly if they ever differ.
 
 One game per run: when the game ends, riftbound stops; run the relay again.
@@ -38,7 +37,7 @@ from websockets.asyncio.server import serve
 from websockets.datastructures import Headers
 from websockets.http11 import Response
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))   # the project folder
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # the project folder
 import riftbound_py                                                   # noqa: E402
 from config import Config                                             # noqa: E402
 from model import make_model                                          # noqa: E402
@@ -290,7 +289,9 @@ async def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--binary", required=True, help="alpharune's riftbound program")
+    project_folder = os.path.dirname(os.path.abspath(__file__))
+    parser.add_argument("--binary", default=os.path.join(project_folder, "build_py", "alpharune", "riftbound"),
+                        help="alpharune's riftbound program (default: the one setup.sh builds)")
     parser.add_argument("--run", required=True, help="a run folder (its config.json says which model)")
     parser.add_argument("--model", required=True, help="checkpoint file inside the run folder")
     parser.add_argument("--agent-deck", default="", help="deck name or file (default: from the run's config)")

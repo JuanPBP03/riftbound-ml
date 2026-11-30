@@ -1,0 +1,84 @@
+# riftbound-ml
+
+A reinforcement-learning agent (PPO) for the Riftbound trading card game, built on
+the [alpharune](external/alpharune) C++ engine. Course project: do text embeddings of
+card rules text let an agent transfer its strategy to unseen but functionally similar
+cards, compared with learned card-ID embeddings?
+
+## Setup (Ubuntu or WSL)
+
+```bash
+# 1. Clone, including the pinned alpharune engine
+git clone --recursive <this repo's URL>
+cd riftbound-ml
+
+# 2. A Python environment (3.10+), e.g.
+python -m venv .venv && source .venv/bin/activate
+
+# 3. PyTorch – pick the build for your machine:
+pip install torch --index-url https://download.pytorch.org/whl/cu126   # NVIDIA GPU
+pip install torch --index-url https://download.pytorch.org/whl/cpu     # no GPU
+#    (Older GPUs such as the GTX 10xx series need the cu126 build.)
+
+# 4. Everything else: system packages, Python packages, build, check
+./setup.sh
+```
+
+`setup.sh` asks for your password once (for `apt-get`); use `./setup.sh --no-apt` if
+the system packages are already installed. The first build downloads OpenSpiel and
+takes several minutes. It ends by running `scripts/check.py`, which should print `ALL OK`.
+It also installs this repo's `rbml` package in editable mode (`pip install -e .`), so
+the scripts can import it from any folder, and edits to `rbml/` take effect immediately.
+
+Already cloned without `--recursive`? Run `git submodule update --init`.
+
+## Training
+
+Settings live in `config.py` (deck pools, opponent, model, PPO parameters). Edit the
+defaults, or override them in code:
+
+```bash
+python scripts/train.py
+tensorboard --logdir runs        # then open http://localhost:6006
+```
+
+Each run gets a folder in `runs/` with its `config.json`, TensorBoard logs and
+checkpoints (`model_<decisions>.pt`).
+
+Key settings:
+
+| Setting | Meaning |
+|---|---|
+| `representation` | `flat` (MLP on alpharune's feature vector) or `tokens` (attention model) |
+| `learner_decks`, `opponent_decks` | deck pools, e.g. `"fiora"`, `"all,-zed"`, or paths to your own deck files |
+| `opponent` | `random`, `scripted`, `mcts:sims=N`, `ismcts:sims=N` |
+| `num_envs`, `num_steps`, `num_threads` | games played at once, steps per game per update, threads (use ~CPU cores for ISMCTS) |
+| `device` | `auto`, `cpu` or `cuda` (the token model trains ~3× faster on a GPU) |
+
+## Other tools
+
+| Command | What it does |
+|---|---|
+| `python scripts/check.py` | quick test of the environment, both models and a tiny training run |
+| `python scripts/match_agents.py ismcts:sims=30 scripted --games 200 --threads 12` | strength of built-in agents against each other, with a 95% CI |
+| `python scripts/profile_training.py --representation tokens --device cuda` | where training time goes |
+| `python web/relay.py --run runs/<run> --model model_<n>.pt` | play against a trained agent in the browser (open the address it prints) |
+| `python web/sync_test.py` | checks the browser game and the Python copy stay identical |
+
+## Layout
+
+```
+rbml/                    the library (imported as `rbml`)
+  config.py              all settings
+  env.py                 one game from the learner's side (opponent, decks, rewards)
+  observation*.py        game state → model input (flat vector or tokens)
+  model*.py              the two models: FlatMLP and TokenAttention
+  buffer.py, ppo.py      rollout storage and the PPO update
+scripts/                 train.py (the training loop), check, match_agents, profile_training
+web/                     relay.py (play in the browser), sync_test.py
+tests/                   engine wrapper tests
+native/                  C++ wrapper: alpharune → Python module riftbound_py (pybind11)
+external/alpharune/      the engine (git submodule, pinned commit)
+decks/                   your own deck files (e.g. for substitution tests)
+runs/                    training output (not in git)
+```
