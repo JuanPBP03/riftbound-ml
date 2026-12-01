@@ -4,6 +4,7 @@ rbml/riftbound_py*.so
 
 # Training output: TensorBoard logs and checkpoints (keep the ones you report elsewhere)
 runs/
+evaluations/
 *.pt
 replays/
 # Python

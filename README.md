@@ -78,7 +78,7 @@ Key settings:
 |---|---|
 | `representation` | `flat` (MLP on alpharune's feature vector) or `tokens` (attention model) |
 | `learner_decks`, `opponent_decks` | deck pools, e.g. `"fiora"`, `"all,-zed"`, or paths to your own deck files |
-| `opponent` | `random`, `scripted`, `mcts:sims=N`, `ismcts:sims=N` |
+| `opponent` | `random`, `scripted`, `mcts:sims=N`, `ismcts:sims=N`, or a mix like `"3*scripted+mcts:sims=100"` (each game draws one) |
 | `num_envs`, `num_steps`, `num_threads` | games played at once, steps per game per update, threads (use ~CPU cores for ISMCTS) |
 | `device` | `auto`, `cpu` or `cuda` (the token model trains ~3× faster on a GPU) |
 | `num_workers` | worker processes that play the games, so all cores are used (try the number of logical cores; 0 = everything in one process) |
@@ -89,6 +89,7 @@ Key settings:
 |---|---|
 | `python scripts/check.py` | quick test of the environment, both models and a tiny training run |
 | `python scripts/match_agents.py ismcts:sims=30 scripted --games 200 --threads 12` | strength of built-in agents against each other, with a 95% CI |
+| `python scripts/evaluate.py runs/<run>/model_<n>.pt scripted --games 500` | any two players (checkpoints and/or built-in agents): win rate with a 95% CI, plus a CSV with one row per game in `evaluations/` |
 | `python scripts/profile_training.py --representation tokens --device cuda` | where training time goes |
 | `python web/relay.py --run runs/<run> --model model_<n>.pt` | play against a trained agent in the browser (open the address it prints) |
 | `python web/sync_test.py` | checks the browser game and the Python copy stay identical |
