@@ -114,6 +114,17 @@ def deck_name(deck_path):
     return os.path.splitext(os.path.basename(deck_path))[0]
 
 
+def game_seed(env_seed, game_number):
+    """The engine's seed for one game: (environment, game number) mixed into
+    31 bits, the most the engine keeps. Mixed (splitmix64) rather than added,
+    so neighbouring environments' game seeds don't run into each other."""
+    x = (env_seed * 0x1_0000_0000 + game_number + 0x9E3779B97F4A7C15) & 0xFFFF_FFFF_FFFF_FFFF
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFF_FFFF_FFFF_FFFF
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & 0xFFFF_FFFF_FFFF_FFFF
+    x ^= x >> 31
+    return (x & 0x7FFF_FFFF) or 1
+
+
 class RiftboundEnv:
     def __init__(self, cfg, seed):
         self.game = riftbound_py.Env()
@@ -146,7 +157,7 @@ class RiftboundEnv:
             player1_deck, player2_deck = self.learner_deck, self.opponent_deck
         else:
             player1_deck, player2_deck = self.opponent_deck, self.learner_deck
-        self.game.reset(player1_deck, player2_deck, self.seed * 1_000_003 + self.games_played)
+        self.game.reset(player1_deck, player2_deck, game_seed(self.seed, self.games_played))
         self.steps = None
         self._advance()                                    # the opponent may act first
         observation = self._observe()

@@ -35,7 +35,14 @@ def make_games(cfg):
 
 
 def env_seed(cfg, env_index):
-    return cfg.seed * 100 + env_index + cfg.game_seed_offset * 100_000
+    """Each game environment's seed. Different runs never share one: --seed,
+    the resume count (game_seed_offset) and the environment each get their own
+    digits, as long as num_envs < 10,000 and a run is resumed < 100 times.
+    (Before, it was seed*100 + env_index: with more than 100 environments,
+    --seed 1 and --seed 2 played many of the same games.)"""
+    if not (0 <= env_index < 10_000 and 0 <= cfg.game_seed_offset < 100):
+        raise ValueError("env_seed: needs num_envs < 10,000 and fewer than 100 resumes")
+    return (cfg.seed * 100 + cfg.game_seed_offset) * 10_000 + env_index
 
 
 def stack(observations):
