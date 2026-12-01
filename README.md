@@ -93,6 +93,7 @@ Key settings:
 | `python scripts/profile_training.py --representation tokens --device cuda` | where training time goes |
 | `python web/relay.py --model runs/<run>/model_<n>.pt` | play against a trained agent in the browser (open the address it prints): the board with card images; click a highlighted card for its actions, hover over an action to see the cards it uses; alpharune's text page is at `/classic` |
 | `python web/relay.py --agent scripted` | the same, against a built-in agent |
+| `python web/relay.py --model ... --explain` | also prints the agent's most likely options and their probabilities at each choice |
 | `python web/sync_test.py` | checks the browser game and the Python copy stay identical |
 | `python scripts/inspect_choices.py` | shows decisions as the agent sees them, and flags any where different choices look identical |
 | `python tests/test_games.py` | checks that worker processes play exactly the same games as one process |

@@ -33,6 +33,7 @@ import asyncio
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import urllib.request
@@ -95,17 +96,19 @@ class BuiltinAgent:
         self.cfg = Config()
         self.decisions = 0
 
-    def choose(self, mirror, seat):
+    def choose(self, mirror, seat, labels=None, names=None):
         self.decisions += 1
         return mirror.game.agent_choose(self.spec, mirror.game.seed() * 1000 + self.decisions)
 
 
 class Agent:
-    def __init__(self, checkpoint_path, greedy):
+    def __init__(self, checkpoint_path, greedy, explain=False):
         self.cfg, self.model = load_model(checkpoint_path)
         self.greedy = greedy
+        self.explain = explain
 
-    def choose(self, mirror, seat):
+    def choose(self, mirror, seat, labels=None, names=None):
+        """labels: the options' words, names: object id → card name (both for --explain)."""
         if mirror.game.num_legal() == 1:                  # forced move: nothing to decide
             return 0
         # The same steps as in training (choices.py): pick the action, then
@@ -116,9 +119,31 @@ class Agent:
             with torch.no_grad():
                 distribution, _ = policy(self.model, to_tensors([observation], "cpu"))
             option = distribution.probs.argmax(-1) if self.greedy else distribution.sample()
+            if self.explain and labels:
+                self.print_options(steps, distribution.probs[0], int(option[0]), labels, names or {})
             engine_index = steps.pick(int(option[0]))
             if engine_index is not None:
                 return engine_index
+
+
+    @staticmethod
+    def print_options(steps, probabilities, chosen, labels, names):
+        """--explain: the agent's most likely options at this step, with their probabilities.
+        An option that still leaves picks to make shows what its engine actions share."""
+        stage = ["action", "first pick", "second pick"][min(steps.stage, 2)]
+        print(f"  agent's options ({stage}, {len(steps.option_rows)}):", flush=True)
+        for option in probabilities.argsort(descending=True)[:5].tolist():
+            rows = steps.option_rows[option]
+            pick = steps.option_picks[option]
+            if len(rows) == 1:
+                words = labels[rows[0]]
+            elif pick is not None:                     # a target or card picked, more to come
+                words = f"pick {names.get(int(pick), 'none') if pick >= 0 else 'none'}  ({len(rows)} ways to finish)"
+            else:
+                shared = os.path.commonprefix([labels[row] for row in rows]).rstrip(" →@:-#0123456789")
+                words = f"{shared or 'choose'} …  ({len(rows)} ways to finish)"
+            marker = "→" if option == chosen else " "
+            print(f"   {marker} {probabilities[option]:6.1%}  {words}", flush=True)
 
 
 async def play_agent_seat(upstream_url, agent, mirror, agent_seat, browsers):
@@ -145,9 +170,10 @@ async def play_agent_seat(upstream_url, agent, mirror, agent_seat, browsers):
             if (frame["player"], frame["decision_id"]) in mirror.answered:
                 continue                                  # the same decision sent again
             mirror.check(frame)
-            index = agent.choose(mirror, SEAT_NUMBER[agent_seat])
+            labels = readable_labels(frame, mirror, for_agent=True)
+            index = agent.choose(mirror, SEAT_NUMBER[agent_seat], labels, object_names(frame))
             mirror.apply(frame, index)
-            label = frame["legal"][index]["label"]
+            label = labels[index]
             print(f"agent: {label}", flush=True)
             for browser in list(browsers):                 # for the page's move list
                 try:
@@ -176,7 +202,7 @@ def make_browser_handler(upstream, mirror, human_seat, browsers):
                     if (frame.get("type") == "decision" and frame.get("player") == human_seat
                             and frame.get("legal")):
                         pending[(frame["player"], frame["decision_id"])] = frame
-                        if add_action_objects(frame, mirror, human_seat):
+                        if annotate_actions(frame, mirror):
                             message = json.dumps(frame)
                     await browser.send(message)
 
@@ -206,14 +232,50 @@ def make_browser_handler(upstream, mirror, human_seat, browsers):
 OBJECT_ROLES = list(riftbound_py.Env.action_object_columns())
 
 
-def add_action_objects(frame, mirror, seat):
-    """Name the cards each of your actions uses (from the mirror), so the page
-    can highlight them: {"source": id, "target1": id, ...} per action."""
+def object_names(frame):
+    """Object id → card name, for every card the frame shows."""
+    names = {}
+    for zone in frame.get("zones", {}).values():
+        for part in ("hand", "base", "trash", "banishment"):
+            for card in zone.get(part, []):
+                names[card["id"]] = card["name"]
+    for battlefield in frame.get("battlefields", []):
+        for card in battlefield["units"]:
+            names[card["id"]] = card["name"]
+    return names
+
+
+def in_step(frame, mirror):
+    """Whether the mirror is at this frame's decision (then it can describe it)."""
     game = mirror.game
-    if game.done() or game.current_player() != SEAT_NUMBER[seat] or game.num_legal() != len(frame["legal"]):
+    return (not game.done() and game.current_player() == SEAT_NUMBER[frame["player"]]
+            and game.num_legal() == len(frame["legal"]))
+
+
+def readable_labels(frame, mirror, for_agent=False):
+    """The options' labels, with the bare numbers riftbound shows for some
+    answers ("Choose: =16": a spell on the chain, by its id) replaced by the
+    engine's description ("the spell your Rampage on the chain (chain position 0)").
+    for_agent: "your" there means the agent's, so it is reworded for you."""
+    labels = [action["label"] for action in frame["legal"]]
+    if not in_step(frame, mirror):
+        return labels
+    for index, words in enumerate(mirror.game.legal_action_labels()):
+        if labels[index].startswith("Choose: =") and words.startswith(("the spell ", "the ability of ")):
+            if for_agent:
+                words = re.sub(r"\byour\b", "its", words).replace("the opponent's", "your")
+            labels[index] = "Target: " + words
+    return labels
+
+
+def annotate_actions(frame, mirror):
+    """For the page: readable labels, and the cards each of your actions uses
+    (from the mirror), so it can highlight them: {"source": id, "target1": id, ...}."""
+    if not in_step(frame, mirror):
         return False
-    _, objects = game.legal_action_rows()
-    for action, row in zip(frame["legal"], objects):
+    _, objects = mirror.game.legal_action_rows()
+    for action, label, row in zip(frame["legal"], readable_labels(frame, mirror), objects):
+        action["label"] = label
         action["objects"] = {role: int(object_id) for role, object_id in zip(OBJECT_ROLES, row) if object_id >= 0}
     return True
 
@@ -315,7 +377,7 @@ async def main(args):
     if args.agent:
         agent = BuiltinAgent(args.agent)
     elif args.model:
-        agent = Agent(args.model, args.greedy)
+        agent = Agent(args.model, args.greedy, args.explain)
     else:
         sys.exit("give --model for a trained agent, or --agent for a built-in one")
     # Decks: by default the agent gets the first deck of its training pool and
@@ -367,6 +429,8 @@ if __name__ == "__main__":
     parser.add_argument("--human-deck", default="", help="deck name or file (default: from the run's config)")
     parser.add_argument("--agent-seat", default="P2", choices=["P1", "P2"])
     parser.add_argument("--seed", type=int, default=0, help="0 = random")
+    parser.add_argument("--explain", action="store_true",
+                        help="print the agent's most likely options and their probabilities at each choice")
     parser.add_argument("--greedy", action="store_true", help="always the most likely action (default: sample)")
     parser.add_argument("--port", type=int, default=8080, help="where you open the page")
     parser.add_argument("--upstream-port", type=int, default=8081, help="riftbound's own port")
