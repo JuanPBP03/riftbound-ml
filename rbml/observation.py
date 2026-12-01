@@ -43,6 +43,7 @@ def build_tokens(game, player, steps):
     matching '<name>_mask' saying which rows are real."""
     flat = game.observation(player)
     units, unit_object_ids = game.board_units(player)
+    units, unit_object_ids = units_to_keep(units, unit_object_ids, steps)
     actions, mask = legal_actions(steps)
 
     tables = {
@@ -89,6 +90,26 @@ def battlefield_rows(flat):
         rows.append(header + [flat[layout.SCORED_THIS_TURN + 2 * b], flat[layout.SCORED_THIS_TURN + 2 * b + 1],
                               flat[layout.BROUGHT_BY + b]] + slot)
     return rows
+
+
+def units_to_keep(units, unit_object_ids, steps):
+    """At most layout.TOKEN_TYPES["units"] units (40). Rarely there are more
+    (token-heavy boards: 41 was seen against MCTS). Then the units the current
+    options involve are kept first (so every pointer still finds its unit),
+    then units at battlefields, then units at base, in the engine's order."""
+    max_units = layout.TOKEN_TYPES["units"][0]
+    if len(units) <= max_units:
+        return units, unit_object_ids
+    _, option_objects = steps.options()
+    involved = {int(object_id) for object_id in np.asarray(option_objects).ravel() if object_id >= 0}
+    location = layout.WRAPPER_UNIT_COLUMNS.index("location")
+
+    def priority(row):
+        if int(unit_object_ids[row]) in involved:
+            return 0
+        return 1 if units[row][location] > 0 else 2
+    keep = sorted(sorted(range(len(units)), key=priority)[:max_units])   # back in the engine's order
+    return units[keep], unit_object_ids[keep]
 
 
 def unit_rows(units):
@@ -181,10 +202,11 @@ def legal_actions(steps):
 
 def pad(rows, max_rows, num_columns, name):
     """A list of rows → a fixed-size (max_rows, num_columns) table + mask.
-    Real rows go at the top; the rest are zeros with mask False. Raises an
-    error instead of silently dropping rows if there are too many."""
-    if len(rows) > max_rows:
-        raise ValueError(f"{len(rows)} {name} rows, more than the limit {max_rows}")
+    Real rows go at the top; the rest are zeros with mask False. More rows than
+    the limit is a rare edge case (a very long game, a huge board); the extra
+    rows are dropped rather than ending training (units are chosen before
+    this, in units_to_keep)."""
+    rows = rows[:max_rows]
     table = np.zeros((max_rows, num_columns), dtype=np.float32)
     if rows:
         table[:len(rows)] = np.asarray(rows, dtype=np.float32)

@@ -93,7 +93,7 @@ TOKEN_TYPES = {
     "champions": (2, CHAMPION_COLUMNS),
     "hand": (10, HAND_COLUMNS),
     "chain": (4, CHAIN_COLUMNS),
-    "units": (40, UNIT_COLUMNS),            # largest seen in 150 scripted games: 19
+    "units": (40, UNIT_COLUMNS),            # largest seen in 150 scripted games: 19; 41 once vs MCTS (observation.units_to_keep)
     "zone_cards": (64, ZONE_COLUMNS),       # largest seen in 150 scripted games: 38
 }
 
