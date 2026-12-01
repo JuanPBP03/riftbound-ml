@@ -55,6 +55,11 @@ class TokenInput(nn.Module):
         super().__init__()
         self.id_columns = layout.card_id_columns(columns)
         self.number_columns = [i for i in range(len(columns)) if i not in self.id_columns]
+        # The same column lists as tensors that move to the GPU with the model:
+        # indexing a GPU tensor with a Python list copies the list over first,
+        # and waits for the GPU each time (non-persistent: not in checkpoints).
+        self.register_buffer("id_index", torch.tensor(self.id_columns), persistent=False)
+        self.register_buffer("number_index", torch.tensor(self.number_columns), persistent=False)
         self.card_embedding = card_embedding
         input_size = len(self.id_columns) * CARD_EMBEDDING_SIZE + len(self.number_columns)
         self.linear = nn.Linear(input_size, TOKEN_SIZE)
@@ -62,7 +67,7 @@ class TokenInput(nn.Module):
     def forward(self, rows, card_ids):
         # rows: (batch, n_rows, n_columns); card_ids: (batch, n_rows, n_id_columns)
         embedded_ids = self.card_embedding(card_ids).flatten(-2)    # (batch, n_rows, n_ids × 32)
-        numbers = squash(rows[..., self.number_columns])            # (batch, n_rows, n_numbers)
+        numbers = squash(rows.index_select(-1, self.number_index))  # (batch, n_rows, n_numbers)
         return self.linear(torch.cat([embedded_ids, numbers], dim=-1))
 
 
@@ -90,6 +95,9 @@ class TokenAttention(nn.Module):
         # Step 3: actions
         self.action_number_positions = [p for p in range(layout.ACTION_FEATURE_SIZE)
                                         if p not in layout.ACTION_CARD_ID_POSITIONS]
+        # As tensors on the model's device (see TokenInput).
+        self.register_buffer("action_id_index", torch.tensor(layout.ACTION_CARD_ID_POSITIONS), persistent=False)
+        self.register_buffer("action_number_index", torch.tensor(self.action_number_positions), persistent=False)
         action_input_size = (len(layout.ACTION_CARD_ID_POSITIONS) * CARD_EMBEDDING_SIZE
                              + len(self.action_number_positions))
         self.action_encoder = nn.Sequential(nn.Linear(action_input_size, ACTION_SUMMARY_SIZE), nn.ReLU())
@@ -138,7 +146,7 @@ class TokenAttention(nn.Module):
 
         for name, (_, columns) in layout.TOKEN_TYPES.items():
             rows = observation[name]
-            card_ids = self.card_ids_of(name, rows, columns)
+            card_ids = self.card_ids_of(name, rows, columns, self.token_inputs[name].id_index)
             tokens = self.token_inputs[name](rows, card_ids)
             if name == "units":
                 units_start = position
@@ -155,10 +163,10 @@ class TokenAttention(nn.Module):
         return token.unsqueeze(1)
 
     @staticmethod
-    def card_ids_of(name, rows, columns):
-        """The card-id columns of a token table. Token units have no card id
+    def card_ids_of(name, rows, columns, id_index):
+        """The card-id columns (id_index) of a token table. Token units have no card id
         (it reads 0, like an empty slot), so they get their own card-table row."""
-        card_ids = rows[..., layout.card_id_columns(columns)]
+        card_ids = rows.index_select(-1, id_index)
         if name == "units":
             is_token = rows[..., columns.index("is_token")] > 0
             own_id = card_ids[..., 0]
@@ -197,9 +205,9 @@ class TokenAttention(nn.Module):
 
     def encode_actions(self, actions):
         """Each option row: card ids embedded, the rest squashed."""
-        card_ids = actions[..., layout.ACTION_CARD_ID_POSITIONS]
+        card_ids = actions.index_select(-1, self.action_id_index)
         embedded = self.card_embedding(card_ids).flatten(-2)
-        numbers = squash(actions[..., self.action_number_positions])
+        numbers = squash(actions.index_select(-1, self.action_number_index))
         return self.action_encoder(torch.cat([embedded, numbers], dim=-1))
 
     @staticmethod

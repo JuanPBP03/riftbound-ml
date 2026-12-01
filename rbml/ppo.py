@@ -96,7 +96,9 @@ def ppo_update(model, optimizer, buffer, advantages, returns, cfg):
     policy_losses, value_losses, entropies = [], [], []
 
     for _ in range(cfg.update_epochs):
-        shuffled = np.random.permutation(batch_size)
+        # The order on the model's device, so taking a minibatch doesn't copy
+        # indices to the GPU (and wait for it) once per stored part.
+        shuffled = torch.as_tensor(np.random.permutation(batch_size), device=actions.device)
         for start in range(0, batch_size, minibatch_size):
             indices = shuffled[start:start + minibatch_size]
             distribution, value = policy(model, {part: stored[indices] for part, stored in observations.items()})
@@ -118,23 +120,27 @@ def ppo_update(model, optimizer, buffer, advantages, returns, cfg):
             nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
             optimizer.step()
 
-            # For logging: every minibatch, averaged at the end
-            policy_losses.append(policy_loss.item())
-            value_losses.append(value_loss.item())
-            entropies.append(entropy.item())
+            # For logging: every minibatch, averaged at the end. Kept on the
+            # GPU until then: .item() here would make the CPU wait for the GPU
+            # every minibatch, leaving the GPU idle while the next one is set up.
+            policy_losses.append(policy_loss.detach())
+            value_losses.append(value_loss.detach())
+            entropies.append(entropy.detach())
 
             # Health checks (no effect on learning):
             with torch.no_grad():
                 # How far this minibatch's policy has moved from the one that played.
                 # (A low-noise estimate of the KL divergence; CleanRL's formula.)
-                approx_kl_values.append(((ratio - 1) - log_ratio).mean().item())
+                approx_kl_values.append(((ratio - 1) - log_ratio).mean())
                 # Fraction of samples whose ratio went outside the clip range.
-                clip_fractions.append(((ratio - 1).abs() > cfg.clip_coef).float().mean().item())
+                clip_fractions.append(((ratio - 1).abs() > cfg.clip_coef).float().mean())
 
-    losses = {"policy_loss": np.mean(policy_losses), "value_loss": np.mean(value_losses),
-              "entropy": np.mean(entropies)}
-    diagnostics = {"approx_kl": np.mean(approx_kl_values),
-                   "clip_fraction": np.mean(clip_fractions),
+    # All the logged numbers in one GPU→CPU copy.
+    averages = torch.stack([torch.stack(values).mean() for values in
+                            (policy_losses, value_losses, entropies, approx_kl_values, clip_fractions)]).tolist()
+    losses = {"policy_loss": averages[0], "value_loss": averages[1], "entropy": averages[2]}
+    diagnostics = {"approx_kl": averages[3],
+                   "clip_fraction": averages[4],
                    "explained_variance": explained_variance(buffer.values.reshape(-1), all_returns)}
     return losses, diagnostics
 

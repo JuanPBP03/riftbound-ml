@@ -19,3 +19,5 @@ venv/
 
 *.egg-info/
 .envrc
+overnight.log
+*.diff
