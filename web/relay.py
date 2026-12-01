@@ -269,14 +269,19 @@ def readable_labels(frame, mirror, for_agent=False):
 
 
 def annotate_actions(frame, mirror):
-    """For the page: readable labels, and the cards each of your actions uses
-    (from the mirror), so it can highlight them: {"source": id, "target1": id, ...}."""
+    """For the page: readable labels, the cards each of your actions uses
+    (from the mirror), so it can highlight them: {"source": id, "target1": id, ...},
+    and the chain with each item's targets."""
     if not in_step(frame, mirror):
         return False
     _, objects = mirror.game.legal_action_rows()
     for action, label, row in zip(frame["legal"], readable_labels(frame, mirror), objects):
         action["label"] = label
         action["objects"] = {role: int(object_id) for role, object_id in zip(OBJECT_ROLES, row) if object_id >= 0}
+    # The chain with what each item targets (riftbound's frame has only names, in its text view).
+    if hasattr(mirror.game, "chain_items"):                 # (older builds of riftbound_py lack it)
+        frame["chain"] = [{**item, "controller": "P1" if item["controller"] == 0 else "P2"}
+                          for item in mirror.game.chain_items()]
     return True
 
 

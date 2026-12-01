@@ -56,6 +56,8 @@
                  border-radius: 8px; color: #111; }
   .chain-owner.me { background: var(--me); } .chain-owner.opp { background: var(--opp); }
   .card.resolving { box-shadow: 0 0 0 3px #fff; }
+  .chain-item { display: flex; flex-direction: column; align-items: center; gap: 3px; max-width: 120px; }
+  .chain-targets { font-size: 11px; color: var(--target); text-align: center; line-height: 1.2; }
   .bf.hl-target { outline: 3px solid var(--target); }
   .bf.hl-source { outline: 3px solid var(--gold); }
 
@@ -171,7 +173,7 @@
   <div id="preview"><div class="name">Hover over a card to see it</div></div>
   <div id="status">Connecting…</div>
   <div id="prompt"></div>
-  <div id="filter">Showing actions for <b id="filter-name"></b> · <a id="filter-clear">show all</a></div>
+  <div id="filter">Showing actions using <b id="filter-name"></b> · <a id="filter-clear">show all</a></div>
   <div id="actions"></div>
   <div id="log"></div>
   <details><summary>Full text view</summary><pre id="text"></pre></details>
@@ -194,7 +196,7 @@ const TARGET_ROLES = ['target1', 'target2', 'moved_unit', 'chosen', 'mulligan1',
 
 let images = {};
 let frame = null;           // the last frame from the server
-let filterId = null;        // the card whose actions are shown, or null for all
+let selected = [];          // the cards picked to narrow the actions: only actions using all of them are shown
 
 fetch('/card_images.json').then(r => r.json()).then(map => { images = map; if (frame) render(frame); })
   .catch(() => {});
@@ -209,7 +211,7 @@ ws.onmessage = (event) => {
   let message;
   try { message = JSON.parse(event.data); } catch { return; }
   if (message.type === 'decision' || message.type === 'state') {
-    if (!frame || message.decision_id !== frame.decision_id || message.player !== frame.player) filterId = null;
+    if (!frame || message.decision_id !== frame.decision_id || message.player !== frame.player) selected = [];
     frame = message; render(message);
   } else if (message.type === 'agent_choice') {
     addLog('Agent', message.label);
@@ -349,6 +351,17 @@ function showdownFields(text) {
   return names;
 }
 
+// Object id → card name, for everything the frame shows.
+function namesIn(f) {
+  const names = {};
+  for (const zone of Object.values(f.zones || {}))
+    for (const part of ['hand', 'base', 'trash', 'banishment'])
+      for (const card of zone[part] || []) names[card.id] = card.name;
+  for (const bf of f.battlefields || []) for (const unit of bf.units) names[unit.id] = unit.name;
+  for (const item of f.chain || []) if (item.source >= 0) names[item.source] = item.name;
+  return names;
+}
+
 function renderPiles(container, zone, who) {
   container.innerHTML = '';
   const rows = [['Deck', zone.main_deck_count], ['Runes', zone.rune_deck_count],
@@ -412,18 +425,36 @@ function render(f) {
     renderPiles($(prefix + '-piles'), zone, who);
   }
 
-  const chain = chainItems(f.render_text);
+  // The chain: from the relay's copy of the game when it sent one (with ids and
+  // targets), otherwise from the text view (names only).
+  const chain = f.chain || chainItems(f.render_text);
+  const names = namesIn(f);
   $('chain-zone').style.display = chain.length ? 'block' : 'none';
   const chainBox = $('chain'); chainBox.innerHTML = '';
   for (const item of chain) {
-    const slot = makeCard({ name: item.name }, {});
+    const who = item.controller || item.who;
+    const box = document.createElement('div'); box.className = 'chain-item';
+    const slot = makeCard({ name: item.name, id: item.source !== undefined && item.source >= 0 ? item.source : undefined }, {});
     const card = slot.querySelector('.card');
     if (item.resolving) card.classList.add('resolving');
     const owner = document.createElement('span');
-    owner.className = 'chain-owner ' + (item.who === mySeat ? 'me' : 'opp');
-    owner.textContent = (item.resolving ? 'resolving · ' : '') + (item.who === mySeat ? 'you' : 'agent');
+    owner.className = 'chain-owner ' + (who === mySeat ? 'me' : 'opp');
+    owner.textContent = (item.resolving ? 'resolving · ' : '') + (who === mySeat ? 'you' : 'agent');
     card.appendChild(owner);
-    chainBox.appendChild(slot);
+    box.appendChild(slot);
+    const aimedAt = (item.targets || []).concat(item.chosen_item_source >= 0 ? [item.chosen_item_source] : []);
+    if (aimedAt.length) {
+      const targets = document.createElement('div'); targets.className = 'chain-targets';
+      targets.textContent = '→ ' + aimedAt.map(id => names[id] || 'a hidden card').join(', ');
+      box.appendChild(targets);
+      // Hovering the item shows its targets on the board (red).
+      card.addEventListener('mouseenter', () => {
+        clearHighlights();
+        for (const id of aimedAt) elementsFor(id).forEach(e => e.classList.add('hl-target'));
+      });
+      card.addEventListener('mouseleave', clearHighlights);
+    }
+    chainBox.appendChild(box);
   }
   const showdowns = showdownFields(f.render_text);
 
@@ -499,22 +530,26 @@ function renderActions(f) {
   $('filter').style.display = 'none';
   if (!mine) return;
 
-  // Cards that take part in some action can be clicked to show only those actions.
-  const involved = new Set();
-  for (const action of f.legal) for (const id of allIds(action)) involved.add(id);
-  for (const id of involved) {
+  // Clicking cards narrows the actions to those that use every selected card
+  // (e.g. a spell, then the unit to aim it at). Only cards that still appear
+  // in some remaining action can be clicked; click a selected card to drop it.
+  const shown = f.legal.filter(action => selected.every(id => allIds(action).includes(id)));
+  const clickable = new Set(selected);
+  for (const action of shown) for (const id of allIds(action)) clickable.add(id);
+  for (const id of clickable) {
     elementsFor(id).forEach(element => {
       element.classList.add('actionable');
-      element.onclick = (event) => { event.stopPropagation(); filterId = filterId === id ? null : id; renderActions(f); };
+      if (selected.includes(id)) element.classList.add('selected');
+      element.onclick = (event) => {
+        event.stopPropagation();
+        selected = selected.includes(id) ? selected.filter(other => other !== id) : selected.concat([id]);
+        renderActions(f);
+      };
     });
   }
-
-  let shown = f.legal;
-  if (filterId !== null) {
-    shown = f.legal.filter(action => allIds(action).includes(filterId));
-    elementsFor(filterId).forEach(e => e.classList.add('selected'));
-    const element = elementsFor(filterId)[0];
-    $('filter-name').textContent = element ? (element.querySelector('img')?.alt || element.title || element.textContent) : '';
+  if (selected.length) {
+    const names = namesIn(f);
+    $('filter-name').textContent = selected.map(id => names[id] || `#${id}`).join(' + ');
     $('filter').style.display = 'block';
   }
   for (const action of shown) {
@@ -533,15 +568,15 @@ function choose(f, index) {
   const action = f.legal.find(a => a.index === index);
   if (action) addLog('You', action.label);
   ws.send(JSON.stringify({ type: 'choose', player: f.player, index, decision_id: f.decision_id }));
-  filterId = null;
+  selected = [];
   clearHighlights();
   $('actions').innerHTML = '';
   $('status').textContent = 'Sent…'; $('status').className = '';
 }
 
-$('filter-clear').onclick = () => { filterId = null; if (frame) renderActions(frame); };
+$('filter-clear').onclick = () => { selected = []; if (frame) renderActions(frame); };
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') { filterId = null; if (frame) renderActions(frame); $('pile-view').style.display = 'none'; }
+  if (event.key === 'Escape') { selected = []; if (frame) renderActions(frame); $('pile-view').style.display = 'none'; }
 });
 </script>
 </body>

@@ -631,6 +631,52 @@ public:
         return labels;
     }
 
+    // The chain, for the browser page: one dict per item, the one resolving
+    // now first, then top (resolves next) to bottom. Chain items are public
+    // (CR 355), so nothing here is hidden from either player.
+    //   source: its object id; name; controller: 0/1; is_spell; resolving;
+    //   targets: the objects it chose (play-time targets and later picks);
+    //   chosen_item_source: for "counter a spell", the object of the spell it
+    //   chose, or -1.
+    py::list chain_items() const {
+        const GameState& state = engine().state();
+        py::list out;
+        auto sourceOfItem = [&](ChainItemId id) -> int64_t {
+            for (const auto& item : state.chain.items)
+                if (item.id == id) return objectIdOrMinusOne(item.source);
+            return -1;
+        };
+        auto add = [&](const ChainItem& item, bool resolving) {
+            py::dict d;
+            d["source"] = objectIdOrMinusOne(item.source);
+            d["name"] = state.objectExists(item.source) ? state.getObject(item.source).name.get()
+                                                        : std::string("ability");
+            d["controller"] = item.controller == PlayerId::Player1 ? 0 : 1;
+            d["is_spell"] = item.is_spell;
+            d["resolving"] = resolving;
+            std::vector<int64_t> targets;
+            for (const auto* list : {&item.targets, &item.chosen_objects})
+                for (auto id : *list) {
+                    const int64_t raw = objectIdOrMinusOne(id);
+                    if (raw >= 0 && std::find(targets.begin(), targets.end(), raw) == targets.end())
+                        targets.push_back(raw);
+                }
+            d["targets"] = targets;
+            d["chosen_item_source"] =
+                item.chosen_item != kInvalidId ? sourceOfItem(item.chosen_item) : int64_t{-1};
+            out.append(d);
+        };
+        // The item resolving now may still be on the chain too: list it once.
+        const auto& resuming = state.chain.resuming;
+        bool resuming_listed = false;
+        for (const auto& item : state.chain.items)
+            if (resuming.has_value() && item.id == resuming->id) resuming_listed = true;
+        if (resuming.has_value() && !resuming_listed) add(*resuming, true);
+        for (auto item = state.chain.items.rbegin(); item != state.chain.items.rend(); ++item)
+            add(*item, resuming.has_value() && item->id == resuming->id);
+        return out;
+    }
+
     static std::vector<std::string> unit_columns() { return kUnitColumns; }
 
     // Human-readable description of each legal choice (for the demo and
@@ -764,6 +810,7 @@ PYBIND11_MODULE(riftbound_py, m) {
         .def_static("action_row_columns", &Env::action_row_columns)
         .def_static("action_object_columns", &Env::action_object_columns)
         .def("legal_action_labels", &Env::legal_action_labels)
+        .def("chain_items", &Env::chain_items)
         .def_static("unit_columns", &Env::unit_columns)
         .def("winner", &Env::winner)
         .def("scores", &Env::scores)
