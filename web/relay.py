@@ -171,13 +171,18 @@ async def play_agent_seat(upstream_url, agent, mirror, agent_seat, browsers):
                 continue                                  # the same decision sent again
             mirror.check(frame)
             labels = readable_labels(frame, mirror, for_agent=True)
-            index = agent.choose(mirror, SEAT_NUMBER[agent_seat], labels, object_names(frame))
+            names = object_names(frame)                    # the agent's view: includes its hand
+            index = agent.choose(mirror, SEAT_NUMBER[agent_seat], labels, names)
+            _, objects = mirror.game.legal_action_rows()
+            used = dict(zip(OBJECT_ROLES, (int(object_id) for object_id in objects[index])))
             mirror.apply(frame, index)
             label = labels[index]
             print(f"agent: {label}", flush=True)
+            public = public_label(label, frame["legal"][index]["type"], used, names, mirror,
+                                  SEAT_NUMBER[other_seat(agent_seat)])
             for browser in list(browsers):                 # for the page's move list
                 try:
-                    await browser.send(json.dumps({"type": "agent_choice", "label": label}))
+                    await browser.send(json.dumps({"type": "agent_choice", "label": public}))
                 except websockets.ConnectionClosed:
                     pass
             await server.send(json.dumps({"type": "choose", "player": agent_seat,
@@ -245,6 +250,30 @@ def object_names(frame):
     return names
 
 
+def public_label(label, action_type, used, names, mirror, viewer):
+    """The agent's move as you may know it. riftbound words it for the agent,
+    naming cards in its hand ("Hide Zhonya's Hourglass #12 @ ..."); a card you
+    still can't see after the move (hidden face down, set aside in a
+    mulligan, ...) becomes "a hidden card". A card being played is revealed by
+    playing it, even while its costs are still being paid.
+    used: role → object id of the move (legal_action_rows), checked after it."""
+    if not hasattr(mirror.game, "identity_visible"):     # (older builds of riftbound_py)
+        return label
+    played = used.get("source", -1) if re.search(r": Play", action_type) else -1
+    hidden = [object_id for object_id in set(used.values())
+              if object_id >= 0 and object_id != played and not mirror.game.identity_visible(object_id, viewer)]
+    if not hidden:
+        return label
+    if "MulliganDecision" in action_type:
+        count = re.search(r"\[(\d+) cards?\]", action_type)
+        return f"Mulligan: set aside {count.group(1) if count else 'some'} card(s)"
+    for object_id in hidden:
+        name = names.get(object_id)
+        if name:                                       # the name, with its "#123" and "[S]" if shown
+            label = re.sub(re.escape(name) + r"(?: #\d+)?(?:\[\w\])?(?:\(\d+M\))?", "a hidden card", label)
+    return label
+
+
 def in_step(frame, mirror):
     """Whether the mirror is at this frame's decision (then it can describe it)."""
     game = mirror.game
@@ -282,6 +311,9 @@ def annotate_actions(frame, mirror):
     if hasattr(mirror.game, "chain_items"):                 # (older builds of riftbound_py lack it)
         frame["chain"] = [{**item, "controller": "P1" if item["controller"] == 0 else "P2"}
                           for item in mirror.game.chain_items()]
+    if hasattr(mirror.game, "hidden_cards"):               # face-down cards, named only if yours
+        frame["hidden"] = [{**card, "controller": "P1" if card["controller"] == 0 else "P2"}
+                           for card in mirror.game.hidden_cards(SEAT_NUMBER[frame["player"]])]
     return True
 
 
@@ -435,7 +467,8 @@ if __name__ == "__main__":
     parser.add_argument("--agent-seat", default="P2", choices=["P1", "P2"])
     parser.add_argument("--seed", type=int, default=0, help="0 = random")
     parser.add_argument("--explain", action="store_true",
-                        help="print the agent's most likely options and their probabilities at each choice")
+                        help="print the agent's most likely options and their probabilities at each choice "
+                             "(this shows its hand: for looking into its play, not for a fair game)")
     parser.add_argument("--greedy", action="store_true", help="always the most likely action (default: sample)")
     parser.add_argument("--port", type=int, default=8080, help="where you open the page")
     parser.add_argument("--upstream-port", type=int, default=8081, help="riftbound's own port")

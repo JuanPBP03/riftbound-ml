@@ -617,14 +617,18 @@ public:
     static std::vector<std::string> action_object_columns() { return kActionObjectColumns; }
 
     // The asking code's words for each option ("Yes — ...", "Base", ...), for
-    // debugging and for scripts/inspect_choices.py.
-    std::vector<std::string> legal_action_labels() const {
+    // debugging and for scripts/inspect_choices.py. observer: whose view the
+    // words take (-1: the deciding player's). Cards the observer may not see
+    // are only "card" (e.g. the other player's hand: what the browser page
+    // may tell you about the agent's moves).
+    std::vector<std::string> legal_action_labels(int observer = -1) const {
         const int n = num_legal();
         std::vector<std::string> labels(static_cast<size_t>(n));
         if (n == 0) return labels;
         const StepResult& step = engine().currentStep();
+        const PlayerId viewer = observer < 0 ? step.perspective : fromIndex(observer);
         const PromptDescription d = describePrompt(engine().state(), step.prompt, step.legal,
-                                                   step.perspective, cards().db);
+                                                   viewer, cards().db);
         for (const auto& option : d.options)
             if (option.index < static_cast<size_t>(n))
                 labels[option.index] = option.label.empty() ? option.text : option.label;
@@ -674,6 +678,36 @@ public:
         if (resuming.has_value() && !resuming_listed) add(*resuming, true);
         for (auto item = state.chain.items.rbegin(); item != state.chain.items.rend(); ++item)
             add(*item, resuming.has_value() && item->id == resuming->id);
+        return out;
+    }
+
+    // Whether `observer` may know which card an object is (a card in the other
+    // player's hand or face down is not, unless revealed).
+    bool identity_visible(int64_t object_id, int observer) const {
+        const GameState& state = engine().state();
+        const auto id = GameObjectId::fromRaw(static_cast<uint32_t>(object_id));
+        return object_id >= 0 && state.objectExists(id) &&
+               knowledge::identityVisible(state, id, fromIndex(observer));
+    }
+
+    // Face-down cards at battlefields, for the browser page: one dict each,
+    //   id; battlefield: the battlefield's id; controller: 0/1;
+    //   name: the card, or "" when `observer` may not know it.
+    py::list hidden_cards(int observer) const {
+        const GameState& state = engine().state();
+        py::list out;
+        for (const auto& bf : state.battlefields)
+            for (auto card_id : bf.facedown) {
+                if (!state.objectExists(card_id)) continue;
+                const GameObject& card = state.getObject(card_id);
+                py::dict d;
+                d["id"] = objectIdOrMinusOne(card_id);
+                d["battlefield"] = static_cast<int>(bf.id.raw());
+                d["controller"] = card.controller == PlayerId::Player1 ? 0 : 1;
+                d["name"] = knowledge::identityVisible(state, card_id, fromIndex(observer))
+                                ? card.name.get() : std::string();
+                out.append(d);
+            }
         return out;
     }
 
@@ -809,7 +843,9 @@ PYBIND11_MODULE(riftbound_py, m) {
         .def("legal_action_rows", &Env::legal_action_rows)
         .def_static("action_row_columns", &Env::action_row_columns)
         .def_static("action_object_columns", &Env::action_object_columns)
-        .def("legal_action_labels", &Env::legal_action_labels)
+        .def("legal_action_labels", &Env::legal_action_labels, py::arg("observer") = -1)
+        .def("identity_visible", &Env::identity_visible, py::arg("object_id"), py::arg("observer"))
+        .def("hidden_cards", &Env::hidden_cards, py::arg("observer"))
         .def("chain_items", &Env::chain_items)
         .def_static("unit_columns", &Env::unit_columns)
         .def("winner", &Env::winner)

@@ -56,6 +56,9 @@
                  border-radius: 8px; color: #111; }
   .chain-owner.me { background: var(--me); } .chain-owner.opp { background: var(--opp); }
   .card.resolving { box-shadow: 0 0 0 3px #fff; }
+  .card.facedown { outline: 2px dashed #b9a6ff; outline-offset: -4px; }
+  .facedown-tag { position: absolute; left: 3px; bottom: 3px; font-size: 10px; font-weight: 700; padding: 0 5px;
+                  border-radius: 8px; background: #b9a6ff; color: #111; }
   .chain-item { display: flex; flex-direction: column; align-items: center; gap: 3px; max-width: 120px; }
   .chain-targets { font-size: 11px; color: var(--target); text-align: center; line-height: 1.2; }
   .bf.hl-target { outline: 3px solid var(--target); }
@@ -342,6 +345,20 @@ function chainItems(text) {
   return items;
 }
 
+// Face-down cards from the text view, when the relay sent none: under each
+// battlefield, "[HIDDEN: P2 — facedown]", with ": Name" only for your own.
+function hiddenFromText(text) {
+  const cards = [];
+  let field = null;
+  for (const raw of (text || '').split('\n')) {
+    const line = raw.replace(/^\|\s?/, '').replace(/\s*\|$/, '');
+    if (/\[Ctrl:/.test(line)) field = line.split('  [Ctrl:')[0].trim();
+    const card = line.match(/\[HIDDEN: (P[12]) \u2014 facedown(?:: (.*))?\]/);
+    if (card && field) cards.push({ battlefieldName: field, controller: card[1], name: card[2] || '' });
+  }
+  return cards;
+}
+
 function showdownFields(text) {
   const names = new Set();
   for (const raw of (text || '').split('\n')) {
@@ -457,6 +474,7 @@ function render(f) {
     chainBox.appendChild(box);
   }
   const showdowns = showdownFields(f.render_text);
+  const hidden = f.hidden || hiddenFromText(f.render_text);
 
   const fields = $('battlefields'); fields.innerHTML = '';
   for (const bf of f.battlefields || []) {
@@ -471,6 +489,15 @@ function render(f) {
     const mine = document.createElement('div'); mine.className = 'cards side';
     fill(theirs, bf.units.filter(u => u.controller === oppSeat), { showMight: true });
     fill(mine, bf.units.filter(u => u.controller === mySeat), { showMight: true });
+    for (const card of hidden.filter(h => h.battlefield === bf.id || h.battlefieldName === bf.name)) {
+      // Face down: yours shown (marked), the agent's as a card back.
+      const slot = makeCard({ id: card.id, name: card.name || 'face-down card' }, { back: !card.name });
+      const element = slot.querySelector('.card');
+      element.classList.add('facedown');
+      const tag = document.createElement('span'); tag.className = 'facedown-tag'; tag.textContent = 'face down';
+      element.appendChild(tag);
+      (card.controller === mySeat ? mine : theirs).appendChild(slot);
+    }
     box.append(theirs, split, mine);
     fields.appendChild(box);
   }
