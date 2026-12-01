@@ -52,7 +52,7 @@ class Stopwatch:
         return Timer()
 
 
-def profile(cfg, iterations):
+def profile(cfg, iterations, torch_profile=False):
     stopwatch = Stopwatch()
     device = torch.device("cuda" if cfg.device == "auto" and torch.cuda.is_available()
                           else "cpu" if cfg.device == "auto" else cfg.device)
@@ -77,7 +77,7 @@ def profile(cfg, iterations):
     starts_new_game = torch.zeros(cfg.num_envs, device=device)
     stopwatch.totals.clear()                       # don't count the setup
 
-    for _ in range(iterations):
+    for iteration in range(iterations):
         for step in range(cfg.num_steps):
             with stopwatch("network"), torch.no_grad():
                 distribution, value = policy(model, observation)
@@ -93,6 +93,9 @@ def profile(cfg, iterations):
                 observation = to_device(next_observation, device)
             starts_new_game = torch.tensor(dones, dtype=torch.float32, device=device)
 
+        # --torch_profile: PyTorch's profiler records the last update, op by op.
+        recording = torch_profile and iteration == iterations - 1
+        profiler = start_profiler(device) if recording else None
         with stopwatch("update"):
             with torch.no_grad():
                 _, value_after_rollout = policy(model, observation)
@@ -101,6 +104,9 @@ def profile(cfg, iterations):
             ppo_update(model, optimizer, buffer, advantages, returns, cfg)
             if device.type == "cuda":
                 torch.cuda.synchronize()
+        if recording:
+            profiler.stop()
+            report_profile(profiler, device)
 
     env_module.build_observation = original_build
     games.close()
@@ -110,13 +116,45 @@ def profile(cfg, iterations):
     return totals, device
 
 
+def start_profiler(device):
+    activities = [torch.profiler.ProfilerActivity.CPU]
+    if device.type == "cuda":
+        activities.append(torch.profiler.ProfilerActivity.CUDA)
+    profiler = torch.profiler.profile(activities=activities)
+    profiler.start()
+    return profiler
+
+
+def report_profile(profiler, device, rows=15):
+    """Where one update's time went: the busiest ops on the CPU (Python and
+    PyTorch launching work) and on the GPU (the kernels themselves), and how
+    much of the update the GPU was actually busy. GPU busy ≪ the update's
+    length means the GPU waits on the CPU; close to it means the GPU is the limit."""
+    events = profiler.key_averages()
+    print("\nOne update, busiest ops on the CPU (self time):")
+    print(events.table(sort_by="self_cpu_time_total", row_limit=rows))
+    if device.type != "cuda":
+        return
+    def gpu_time(event):                            # the name changed in PyTorch 2.4
+        return getattr(event, "self_device_time_total", None) or getattr(event, "self_cuda_time_total", 0)
+    sort_key = "self_device_time_total" if hasattr(events[0], "self_device_time_total") else "self_cuda_time_total"
+    print("One update, busiest ops on the GPU (self time):")
+    print(events.table(sort_by=sort_key, row_limit=rows))
+    gpu_busy = sum(gpu_time(event) for event in events) / 1e6
+    update_time = max(event.time_range.end for event in profiler.events()) / 1e6 - \
+                  min(event.time_range.start for event in profiler.events()) / 1e6
+    print(f"GPU busy {gpu_busy:.2f} s of the update's {update_time:.2f} s ({gpu_busy / update_time:.0%})\n")
+
+
 def main():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--iterations", type=int, default=3)
+    parser.add_argument("--torch_profile", action="store_true",
+                        help="also break the last update down op by op (PyTorch profiler)")
     args, config_args = parser.parse_known_args()
     cfg = config_from_command_line(config_args)
 
-    totals, device = profile(cfg, args.iterations)
+    totals, device = profile(cfg, args.iterations, args.torch_profile)
     decisions = args.iterations * cfg.num_envs * cfg.num_steps
     total_time = sum(totals.values())
     print(f"{cfg.representation} model vs {cfg.opponent}, {cfg.num_envs} games × {cfg.num_steps} steps, "
