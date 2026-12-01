@@ -90,6 +90,7 @@ Key settings:
 | `python scripts/check.py` | quick test of the environment, both models and a tiny training run |
 | `python scripts/match_agents.py ismcts:sims=30 scripted --games 200 --threads 12` | strength of built-in agents against each other, with a 95% CI |
 | `python scripts/evaluate.py runs/<run>/model_<n>.pt scripted --games 500` | any two players (checkpoints and/or built-in agents): win rate with a 95% CI, plus a CSV with one row per game in `evaluations/` |
+| `python scripts/audit_targets.py runs/<run>/model_<n>.pt --games 200` | per card: how often the model aims an effect at its own units vs the opponent's (e.g. readying an enemy unit) |
 | `python scripts/profile_training.py --representation tokens --device cuda` | where training time goes |
 | `python web/relay.py --model runs/<run>/model_<n>.pt` | play against a trained agent in the browser (open the address it prints): the board with card images; click a highlighted card for its actions, hover over an action to see the cards it uses; alpharune's text page is at `/classic` |
 | `python web/relay.py --agent scripted` | the same, against a built-in agent |
