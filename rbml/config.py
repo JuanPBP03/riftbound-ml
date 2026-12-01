@@ -25,6 +25,10 @@ class Config:
     #   "fiora,decks/fiora_swapped.txt"   Fiora or your own deck file
     learner_decks: str = "yi_rebuild"
     opponent_decks: str = "all"
+    # The decks a snapshot opponent (self-play) plays: "" = learner_decks, so
+    # self-play is the learner's own decks against each other. A snapshot has
+    # only ever played the learner's decks, so on others it is a weak opponent.
+    snapshot_decks: str = ""
     # The opponent: any alpharune agent ("random", "scripted", "mcts:sims=100",
     # "ismcts:sims=50", ...), or a mix, each game drawing one: agents joined
     # with "+", each optionally weighted with "N*". Examples:

@@ -82,6 +82,7 @@ Key settings:
 | `opponent` | `random`, `scripted`, `mcts:sims=N`, `ismcts:sims=N`, `snapshot`, `snapshot:latest`, or a mix like `"3*scripted+mcts:sims=100"` (each game draws one) |
 | `curriculum` | opponents that change during training, e.g. `"0: random; 15%: 3*scripted+snapshot; 50%: scripted+2*snapshot:latest+2*snapshot"` (replaces `opponent`) |
 | `snapshot_every`, `snapshot_pool` | self-play: updates between frozen copies of the learner, and how many recent copies `snapshot` draws from |
+| `snapshot_decks` | decks a snapshot opponent plays (default: `learner_decks`, so self-play is mirror matches) |
 | `num_envs`, `num_steps`, `num_threads` | games played at once, steps per game per update, threads (use ~CPU cores for ISMCTS) |
 | `device` | `auto`, `cpu` or `cuda` (the token model trains ~3× faster on a GPU) |
 | `num_workers` | worker processes that play the games, so all cores are used (try the number of logical cores; 0 = everything in one process) |
@@ -91,7 +92,8 @@ Key settings:
 `snapshot` is an opponent like the built-in ones: a frozen copy of the learner. Every
 `snapshot_every` updates the current network is saved to `runs/<run>/snapshots/`, and
 each game against `snapshot` draws one of the newest `snapshot_pool` copies
-(`snapshot:latest` always takes the newest). The first copy is the untrained network,
+(`snapshot:latest` always takes the newest). A snapshot plays the learner's own decks
+(`snapshot_decks`), since those are the only ones it has learned. The first copy is the untrained network,
 so self-play can start from the first update. Mixing in older copies and built-in agents
 keeps the learner from forgetting how to beat strategies it no longer plays itself.
 

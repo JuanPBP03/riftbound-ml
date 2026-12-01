@@ -164,6 +164,7 @@ class RiftboundEnv:
         self.game = riftbound_py.Env()
         self.learner_decks = deck_pool(cfg.learner_decks, cfg.alpharune_dir)
         self.opponent_decks = deck_pool(cfg.opponent_decks, cfg.alpharune_dir)
+        self.snapshot_decks = deck_pool(cfg.snapshot_decks or cfg.learner_decks, cfg.alpharune_dir)
         self.deck_random = random.Random(seed)       # own generator: same seed → same deck sequence
         self.cfg = cfg
         self.opponents, self.opponent_weights = opponent_pool(cfg.opponent)
@@ -197,11 +198,14 @@ class RiftboundEnv:
         self.games_played += 1
         self.learner_seat = self.games_played % 2          # switch seats every game
         self.learner_deck = self.deck_random.choice(self.learner_decks)
-        self.opponent_deck = self.deck_random.choice(self.opponent_decks)
         if len(self.opponents) > 1:
             self.opponent = self.opponent_random.choices(self.opponents, self.opponent_weights)[0]
         else:
             self.opponent = self.opponents[0]
+        # A snapshot plays the learner's decks (config.snapshot_decks); one draw
+        # either way, so the deck sequence stays in step.
+        decks = self.snapshot_decks if self.opponent in SNAPSHOT_OPPONENTS else self.opponent_decks
+        self.opponent_deck = self.deck_random.choice(decks)
         self.opponent_model, self.opponent_snapshot = None, ""
         if self.opponent in SNAPSHOT_OPPONENTS:
             if not self.snapshot_paths:
