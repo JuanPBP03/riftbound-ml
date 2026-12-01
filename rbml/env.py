@@ -19,11 +19,17 @@ plus the parts for its representation (see observation.py).
 import glob
 import os
 import random
+import threading
+
+import numpy as np
+import torch
 
 from rbml import riftbound_py
 
 from rbml.choices import ChoiceSteps
+from rbml.model import make_model
 from rbml.observation import build_observation
+from rbml.ppo import policy
 
 
 def compute_reward(done, outcome):
@@ -88,7 +94,8 @@ def step_games(envs, actions, pool=None):
     return observations, rewards, dones, continues, [game for game in finished if game is not None]
 
 
-OPPONENT_KINDS = ("random", "random-player", "scripted", "mcts", "ismcts")
+OPPONENT_KINDS = ("random", "random-player", "scripted", "mcts", "ismcts", "snapshot")
+SNAPSHOT_OPPONENTS = ("snapshot", "snapshot:latest")     # frozen copies of the learner (curriculum.py)
 
 
 def opponent_pool(spec):
@@ -103,6 +110,8 @@ def opponent_pool(spec):
         agent = agent.strip()
         if agent.split(":")[0] not in OPPONENT_KINDS:
             raise ValueError(f"unknown opponent {agent!r}; use one of {', '.join(OPPONENT_KINDS)}")
+        if agent.startswith("snapshot") and agent not in SNAPSHOT_OPPONENTS:
+            raise ValueError(f"unknown opponent {agent!r}; use 'snapshot' or 'snapshot:latest'")
         agents.append(agent)
         weights.append(int(weight))
     if not agents:
@@ -125,16 +134,47 @@ def game_seed(env_seed, game_number):
     return (x & 0x7FFF_FFFF) or 1
 
 
+class SnapshotModels:
+    """The learner's frozen copies, loaded from their files on first use and
+    shared by every game in this process (read-only, so threads can share them)."""
+
+    def __init__(self):
+        self.models = {}
+        self.lock = threading.Lock()
+
+    def get(self, cfg, path):
+        with self.lock:
+            if path not in self.models:
+                model = make_model(cfg)
+                model.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
+                self.models[path] = model.eval()
+            return self.models[path]
+
+    def keep_only(self, paths):
+        """Forget copies that left the pool (a game still playing one keeps its own reference)."""
+        with self.lock:
+            self.models = {path: model for path, model in self.models.items() if path in paths}
+
+
+SNAPSHOT_MODELS = SnapshotModels()
+
+
 class RiftboundEnv:
     def __init__(self, cfg, seed):
         self.game = riftbound_py.Env()
         self.learner_decks = deck_pool(cfg.learner_decks, cfg.alpharune_dir)
         self.opponent_decks = deck_pool(cfg.opponent_decks, cfg.alpharune_dir)
         self.deck_random = random.Random(seed)       # own generator: same seed → same deck sequence
+        self.cfg = cfg
         self.opponents, self.opponent_weights = opponent_pool(cfg.opponent)
         # Its own generator, so adding opponents doesn't change the deck sequence.
         self.opponent_random = random.Random(seed * 7919 + 1)
+        # And one for a snapshot opponent's sampled moves.
+        self.snapshot_random = torch.Generator().manual_seed(seed * 7919 + 2)
         self.opponent = self.opponents[0]
+        self.snapshot_paths = []         # the learner's frozen copies to draw from (set_opponents)
+        self.opponent_model = None       # this game's snapshot opponent, if it plays one
+        self.opponent_snapshot = ""
         self.max_decisions = cfg.max_decisions
         self.representation = cfg.representation
         self.skip_forced_moves = cfg.skip_forced_moves
@@ -146,6 +186,13 @@ class RiftboundEnv:
         self.steps = None            # the current decision, split into steps (choices.py)
         self.last_step_continues_choice = False
 
+    def set_opponents(self, opponent_spec, snapshot_paths=()):
+        """Change the opponent mix (a curriculum stage) and the snapshots to draw
+        from. Takes effect from the next game: the current one keeps its opponent."""
+        self.opponents, self.opponent_weights = opponent_pool(opponent_spec)
+        self.snapshot_paths = list(snapshot_paths)
+        SNAPSHOT_MODELS.keep_only(self.snapshot_paths)
+
     def reset(self):
         self.games_played += 1
         self.learner_seat = self.games_played % 2          # switch seats every game
@@ -153,6 +200,19 @@ class RiftboundEnv:
         self.opponent_deck = self.deck_random.choice(self.opponent_decks)
         if len(self.opponents) > 1:
             self.opponent = self.opponent_random.choices(self.opponents, self.opponent_weights)[0]
+        else:
+            self.opponent = self.opponents[0]
+        self.opponent_model, self.opponent_snapshot = None, ""
+        if self.opponent in SNAPSHOT_OPPONENTS:
+            if not self.snapshot_paths:
+                raise RuntimeError("a snapshot opponent was drawn, but there are no snapshots yet "
+                                   "(train.py saves the first one before training starts)")
+            if self.opponent == "snapshot:latest":
+                path = self.snapshot_paths[-1]
+            else:
+                path = self.snapshot_paths[self.opponent_random.randrange(len(self.snapshot_paths))]
+            self.opponent_model = SNAPSHOT_MODELS.get(self.cfg, path)
+            self.opponent_snapshot = os.path.splitext(os.path.basename(path))[0]
         if self.learner_seat == 0:
             player1_deck, player2_deck = self.learner_deck, self.opponent_deck
         else:
@@ -195,6 +255,7 @@ class RiftboundEnv:
                               "learner_deck": deck_name(self.learner_deck),
                               "opponent_deck": deck_name(self.opponent_deck),
                               "opponent": self.opponent,
+                              "opponent_snapshot": self.opponent_snapshot,
                               "end_reason": end_reason or "max_decisions"}
             return None, reward, True
         return self._observe(), reward, False
@@ -212,11 +273,32 @@ class RiftboundEnv:
         game = self.game
         while not game.done() and game.num_decisions() < self.max_decisions:
             if game.current_player() != self.learner_seat:
-                game.step(game.agent_choose(self.opponent))
+                if self.opponent_model is not None:
+                    game.step(self._snapshot_move())
+                else:
+                    game.step(game.agent_choose(self.opponent))
             elif self.skip_forced_moves and game.num_legal() == 1:
                 game.step(0)                               # the only legal action
             else:
                 return                                     # a real choice: back to the learner
+
+    def _snapshot_move(self):
+        """The snapshot opponent's move: it sees only its own side and picks in
+        steps like the learner (choices.py), sampling as in training."""
+        game = self.game
+        if game.num_legal() == 1:
+            return 0
+        seat = 1 - self.learner_seat
+        steps = ChoiceSteps(*game.legal_action_rows())
+        while True:
+            observation = build_observation(game, seat, self.representation, steps)
+            batch = {part: torch.as_tensor(np.asarray(array)[None]) for part, array in observation.items()}
+            with torch.no_grad():
+                distribution, _ = policy(self.opponent_model, batch)
+            option = torch.multinomial(distribution.probs, 1, generator=self.snapshot_random)
+            engine_index = steps.pick(int(option[0, 0]))
+            if engine_index is not None:
+                return engine_index
 
     def _outcome(self):
         winner = self.game.winner()

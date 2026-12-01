@@ -31,8 +31,21 @@ class Config:
     #   "scripted"                        always scripted
     #   "scripted+mcts:sims=100"          half the games each
     #   "3*scripted+mcts:sims=100"        3 in 4 scripted, 1 in 4 MCTS
+    #   "4*snapshot:latest+snapshot"      self-play (see snapshot_every below)
     # (Quote it on the command line: --opponent "3*scripted+mcts:sims=100".)
     opponent: str = "random"
+    # A curriculum: opponents that change as training goes on (replaces
+    # `opponent` when set). Stages "START: OPPONENT" separated by ";", START a
+    # share of total_steps or a number of decisions (150k, 1.5M). Example:
+    #   "0: random; 15%: 3*scripted+snapshot; 50%: scripted+ismcts:sims=30+2*snapshot:latest+2*snapshot"
+    # See rbml/curriculum.py.
+    curriculum: str = ""
+    # Snapshot self-play: "snapshot" in an opponent mix is a frozen copy of the
+    # learner, saved every snapshot_every updates into <run>/snapshots/. A game
+    # against one draws from the newest snapshot_pool copies ("snapshot") or
+    # takes the newest ("snapshot:latest").
+    snapshot_every: int = 10
+    snapshot_pool: int = 10
     max_decisions: int = 3000       # games longer than this end as a draw
     # Play the learner's moves that have only one legal action (≈38% of them,
     # mostly passing priority) automatically, without asking the network.

@@ -3,6 +3,7 @@
     games = make_games(cfg)
     observation = games.reset()                       # dict of arrays, (num_envs, ...)
     observation, rewards, dones, continues, finished = games.step(actions)
+    games.set_opponents(spec, snapshot_paths)          # from the next game on (curriculum.py)
     games.engine_errors(); games.close()
 
 Two ways to run them (config.num_workers):
@@ -21,11 +22,13 @@ Two ways to run them (config.num_workers):
 Both give exactly the same games for the same seeds.
 """
 import atexit
+import dataclasses
 import multiprocessing as mp
 from concurrent.futures import ThreadPoolExecutor
 from multiprocessing import shared_memory
 
 import numpy as np
+import torch
 
 from rbml.env import RiftboundEnv, step_games
 
@@ -64,6 +67,10 @@ class InProcessGames:
         observations, rewards, dones, continues, finished = step_games(self.envs, actions, self.pool)
         return (stack(observations), np.asarray(rewards, dtype=np.float32), np.asarray(dones),
                 np.asarray(continues), finished)
+
+    def set_opponents(self, opponent_spec, snapshot_paths=()):
+        for env in self.envs:
+            env.set_opponents(opponent_spec, snapshot_paths)
 
     def engine_errors(self):
         return sum(env.engine_errors for env in self.envs)
@@ -112,6 +119,7 @@ class SharedObservations:
 def worker_main(cfg, env_indices, layout, names, connection):
     """Runs in a worker process: owns the games env_indices, answers commands."""
     shared = None
+    torch.set_num_threads(1)                       # snapshot opponents: one core per worker
     try:
         shared = SharedObservations(layout, create=False, names=names)
         envs = [RiftboundEnv(cfg, seed=env_seed(cfg, index)) for index in env_indices]
@@ -134,6 +142,10 @@ def worker_main(cfg, env_indices, layout, names, connection):
                     dones.append(done)
                 errors = sum(env.engine_errors for env in envs)
                 connection.send(("ok", (rewards, dones, continues, finished, errors)))
+            elif command == "opponents":
+                for env in envs:
+                    env.set_opponents(*payload)
+                connection.send(("ok", None))
             elif command == "close":
                 break
     except Exception as error:                     # report it to the trainer instead of hanging it
@@ -148,8 +160,9 @@ def worker_main(cfg, env_indices, layout, names, connection):
 class WorkerGames:
     def __init__(self, cfg):
         num_workers = min(cfg.num_workers, cfg.num_envs)
-        # The observation layout, from one throwaway game in this process.
-        example = RiftboundEnv(cfg, seed=env_seed(cfg, 0)).reset()
+        # The observation layout, from one throwaway game in this process
+        # (against a built-in opponent: there may be no snapshots yet).
+        example = RiftboundEnv(dataclasses.replace(cfg, opponent="random"), seed=env_seed(cfg, 0)).reset()
         layout = {part: ((cfg.num_envs,) + array.shape, array.dtype.str) for part, array in example.items()}
         self.shared = SharedObservations(layout, create=True)
 
@@ -199,6 +212,9 @@ class WorkerGames:
             finished += worker_finished
             self.errors_per_worker[worker] = errors
         return self.shared.copy(), rewards, dones, continues, finished
+
+    def set_opponents(self, opponent_spec, snapshot_paths=()):
+        self._ask_all("opponents", [(opponent_spec, list(snapshot_paths))] * len(self.connections))
 
     def engine_errors(self):
         return sum(self.errors_per_worker)

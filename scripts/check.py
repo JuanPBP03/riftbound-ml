@@ -98,11 +98,25 @@ def check_training(representation):
     train(cfg)
 
 
+def check_self_play(representation):
+    """A tiny curriculum: built-in opponent, then snapshots of the learner."""
+    import glob
+    import os
+    from train import train
+    cfg = Config(representation=representation, num_envs=2, num_steps=32, total_steps=256,
+                 num_minibatches=2, run_dir=tempfile.mkdtemp(), save_every=1, init_model="",
+                 curriculum="0: random; 25%: snapshot:latest+snapshot", snapshot_every=1, snapshot_pool=2)
+    run_dir = train(cfg)
+    saved = glob.glob(os.path.join(run_dir, "snapshots", "snapshot_*.pt"))
+    assert len(saved) == 5, f"expected 5 snapshots (the untrained one + 1 per update), found {len(saved)}"
+
+
 if __name__ == "__main__":
     results = []
     for representation in REPRESENTATIONS:
         print(f"checking representation = {representation!r}:")
         results += [run_check("environment plays a full game", lambda: check_env(representation)),
                     run_check("model follows the contract", lambda: check_model(representation)),
-                    run_check("tiny training run", lambda: check_training(representation))]
+                    run_check("tiny training run", lambda: check_training(representation)),
+                    run_check("tiny self-play curriculum", lambda: check_self_play(representation))]
     print("ALL OK" if all(results) else "SOMETHING FAILED (see above)")

@@ -79,10 +79,33 @@ Key settings:
 | `representation` | `flat` (MLP on alpharune's feature vector) or `tokens` (attention model) |
 | `value_sees_choice` | `true`: the value head also sees the options being chosen between, so a spell's target pick is judged against the value of having chosen that spell (default `false`; `--init_model` from a model without it works, its value starts out unchanged) |
 | `learner_decks`, `opponent_decks` | deck pools, e.g. `"fiora"`, `"all,-zed"`, or paths to your own deck files |
-| `opponent` | `random`, `scripted`, `mcts:sims=N`, `ismcts:sims=N`, or a mix like `"3*scripted+mcts:sims=100"` (each game draws one) |
+| `opponent` | `random`, `scripted`, `mcts:sims=N`, `ismcts:sims=N`, `snapshot`, `snapshot:latest`, or a mix like `"3*scripted+mcts:sims=100"` (each game draws one) |
+| `curriculum` | opponents that change during training, e.g. `"0: random; 15%: 3*scripted+snapshot; 50%: scripted+2*snapshot:latest+2*snapshot"` (replaces `opponent`) |
+| `snapshot_every`, `snapshot_pool` | self-play: updates between frozen copies of the learner, and how many recent copies `snapshot` draws from |
 | `num_envs`, `num_steps`, `num_threads` | games played at once, steps per game per update, threads (use ~CPU cores for ISMCTS) |
 | `device` | `auto`, `cpu` or `cuda` (the token model trains ~3× faster on a GPU) |
 | `num_workers` | worker processes that play the games, so all cores are used (try the number of logical cores; 0 = everything in one process) |
+
+### Curriculum and self-play
+
+`snapshot` is an opponent like the built-in ones: a frozen copy of the learner. Every
+`snapshot_every` updates the current network is saved to `runs/<run>/snapshots/`, and
+each game against `snapshot` draws one of the newest `snapshot_pool` copies
+(`snapshot:latest` always takes the newest). The first copy is the untrained network,
+so self-play can start from the first update. Mixing in older copies and built-in agents
+keeps the learner from forgetting how to beat strategies it no longer plays itself.
+
+A `curriculum` switches the opponent mix at set points in training (games already
+being played finish against their opponent):
+
+```bash
+python scripts/train.py --curriculum "0: random; 15%: 3*scripted+snapshot; 50%: scripted+ismcts:sims=30+2*snapshot:latest+2*snapshot"
+```
+
+TensorBoard shows the stage (`curriculum/stage`) and, whenever a mix is playing, the win
+rate against each opponent (`games/win_rate_vs/snapshot` should hover near 0.5 when
+self-play is working: the learner is playing itself). Every snapshot stays on disk, so
+`scripts/evaluate.py` can play any two of them (copy the run's `config.json` next to them first).
 
 ## Other tools
 
@@ -107,6 +130,7 @@ Key settings:
 rbml/                    the library (imported as `rbml`)
   config.py              all settings
   env.py                 one game from the learner's side (opponent, decks, rewards)
+  curriculum.py          the opponent schedule and the snapshot pool (self-play)
   choices.py             splits each decision into steps: which action, then its targets
   observation*.py        game state → model input (flat vector or tokens)
   model*.py              the two models: FlatMLP and TokenAttention

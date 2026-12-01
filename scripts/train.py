@@ -14,6 +14,7 @@ import torch
 
 from rbml.buffer import RolloutBuffer
 from rbml.config import Config, config_from_command_line
+from rbml.curriculum import SnapshotPool, schedule, stage_at, uses_snapshots
 from rbml.games import make_games
 from rbml.model import make_model
 from rbml.ppo import compute_advantages, policy, ppo_update
@@ -77,6 +78,21 @@ def train(cfg: Config):
         restore_random_state(checkpoint["random_state"])
         first_update, total_decisions = checkpoint["update"] + 1, checkpoint["total_decisions"]
 
+    # Opponents: the curriculum's stages (or config.opponent all along), and
+    # the learner's frozen copies for snapshot self-play.
+    stages = schedule(cfg)
+    self_play = uses_snapshots(stages)
+    if self_play and cfg.snapshot_every < 1:
+        raise ValueError("snapshot opponents need snapshot_every >= 1")
+    snapshots = SnapshotPool(run_dir, cfg.snapshot_pool, checkpoint.get("snapshots", ()) if checkpoint else ())
+    if self_play and not snapshots.names:
+        snapshots.save(model, total_decisions)         # the first opponent copy: the untrained network
+    stage = stage_at(stages, total_decisions)
+    games.set_opponents(stages[stage][1], snapshots.paths())
+    opponents_sent = (stage, list(snapshots.names))
+    if len(stages) > 1:
+        print(f"curriculum: stage {stage + 1}/{len(stages)}: {stages[stage][1]}")
+
     observation = to_device(games.reset(), device)
     example_observation = {part: batch[0] for part, batch in observation.items()}
     buffer = RolloutBuffer(cfg.num_steps, cfg.num_envs, example_observation, device)
@@ -87,6 +103,14 @@ def train(cfg: Config):
     for update in range(first_update, num_updates + 1):
         # Learning-rate annealing: full rate at the start, close to 0 at the end.
         optimizer.param_groups[0]["lr"] = cfg.learning_rate * (1 - (update - 1) / num_updates)
+        # Next curriculum stage and/or new snapshots: from each game's next game on.
+        stage = stage_at(stages, total_decisions)
+        if (stage, snapshots.names) != opponents_sent:
+            if stage != opponents_sent[0]:
+                print(f"curriculum: stage {stage + 1}/{len(stages)} from {total_decisions} decisions: "
+                      f"{stages[stage][1]}")
+            games.set_opponents(stages[stage][1], snapshots.paths())
+            opponents_sent = (stage, list(snapshots.names))
 
         # 1. Play: collect num_steps decisions in every game
         finished_games = []
@@ -113,6 +137,8 @@ def train(cfg: Config):
         advantages, returns = compute_advantages(buffer, value_after_rollout, starts_new_game,
                                                  cfg.gamma, cfg.gae_lambda)
         losses, diagnostics = ppo_update(model, optimizer, buffer, advantages, returns, cfg)
+        if self_play and update % cfg.snapshot_every == 0:
+            snapshots.save(model, total_decisions)
 
         # Log and save
         for loss_name, loss_value in losses.items():
@@ -132,13 +158,15 @@ def train(cfg: Config):
         else:
             win_rate = float("nan")
         writer.add_scalar("games/engine_errors", games.engine_errors(), total_decisions)
+        if len(stages) > 1:
+            writer.add_scalar("curriculum/stage", stage + 1, total_decisions)
         decisions_per_second = (total_decisions - decisions_at_start) / (time.time() - start_time)
         print(f"update {update}/{num_updates}  games {len(finished_games)}  "
               f"win rate {win_rate:.2f}  {decisions_per_second:.0f} decisions/s")
         if update % cfg.save_every == 0 or update == num_updates:
             torch.save(model.state_dict(), os.path.join(run_dir, f"model_{total_decisions}.pt"))
             writer.flush()
-            save_resume_checkpoint(run_dir, cfg, model, optimizer, update, total_decisions)
+            save_resume_checkpoint(run_dir, cfg, model, optimizer, update, total_decisions, snapshots.names)
 
     writer.close()
     games.close()
@@ -152,7 +180,7 @@ def train(cfg: Config):
 SPEED_ONLY_SETTINGS = ("device", "num_workers", "num_threads")
 
 
-def save_resume_checkpoint(run_dir, cfg, model, optimizer, update, total_decisions):
+def save_resume_checkpoint(run_dir, cfg, model, optimizer, update, total_decisions, snapshots=()):
     """resume.pt: everything to continue this run (overwritten each time).
     Written to a temporary file first, so a disconnect mid-write can't leave a
     broken checkpoint behind."""
@@ -162,6 +190,7 @@ def save_resume_checkpoint(run_dir, cfg, model, optimizer, update, total_decisio
         "optimizer": optimizer.state_dict(),
         "update": update,
         "total_decisions": total_decisions,
+        "snapshots": list(snapshots),            # the snapshot pool (file names in <run>/snapshots/)
         "random_state": {"torch": torch.get_rng_state(), "numpy": np.random.get_state(),
                          "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None},
     }
