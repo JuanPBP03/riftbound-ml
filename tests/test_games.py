@@ -1,0 +1,60 @@
+"""Worker processes must play exactly the same games as playing in-process.
+
+    python tests/test_games.py --steps 400
+
+Runs the same games both ways with the same seeds and the same (random but
+seeded) choices, and compares every observation, reward and end of game.
+"""
+import argparse
+import dataclasses
+import random
+import time
+
+import numpy as np
+
+from rbml.config import Config
+from rbml.games import InProcessGames, WorkerGames
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--steps", type=int, default=400)
+    parser.add_argument("--representation", default="tokens")
+    args = parser.parse_args()
+    cfg = dataclasses.replace(Config(), representation=args.representation, num_envs=6,
+                              opponent="scripted", learner_decks="all", opponent_decks="all")
+
+    local = InProcessGames(cfg)
+    workers = WorkerGames(dataclasses.replace(cfg, num_workers=3))
+    try:
+        chooser = random.Random(0)
+        observation_a, observation_b = local.reset(), workers.reset()
+        mismatches, games_finished = 0, 0
+        times = {"in-process": 0.0, "workers": 0.0}
+        for step in range(args.steps):
+            for part in observation_a:
+                if not np.array_equal(observation_a[part], observation_b[part]):
+                    mismatches += 1
+                    print(f"step {step}: observations differ in '{part}'")
+            actions = [chooser.randrange(int(mask.sum())) for mask in observation_a["mask"]]
+            start = time.perf_counter()
+            observation_a, rewards_a, dones_a, continues_a, finished_a = local.step(actions)
+            times["in-process"] += time.perf_counter() - start
+            start = time.perf_counter()
+            observation_b, rewards_b, dones_b, continues_b, finished_b = workers.step(actions)
+            times["workers"] += time.perf_counter() - start
+            if not (np.array_equal(rewards_a, rewards_b) and np.array_equal(dones_a, dones_b)
+                    and np.array_equal(continues_a, continues_b) and len(finished_a) == len(finished_b)):
+                mismatches += 1
+                print(f"step {step}: rewards / ends of games differ")
+            games_finished += len(finished_a)
+        print(f"{args.steps} steps × 6 games, {games_finished} games finished, {mismatches} mismatches")
+        print(f"time: in-process {times['in-process']:.1f} s, 3 workers {times['workers']:.1f} s")
+        print("ALL OK" if mismatches == 0 else "MISMATCHES FOUND")
+    finally:
+        local.close()
+        workers.close()
+
+
+if __name__ == "__main__":
+    main()

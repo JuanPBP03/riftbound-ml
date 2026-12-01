@@ -43,9 +43,19 @@ class Config:
     total_steps: int = 200_000      # learner decisions in total
     num_envs: int = 8               # games played side by side
     num_steps: int = 256            # decisions per game-slot between updates
-    # Games stepped in parallel threads (1 = one after another). Worth it when
-    # the opponent is slow (ISMCTS/MCTS); about the number of CPU cores.
+    # Worker processes that play the games (0 = all in this process). Each runs
+    # a share of the games – engine, opponent and observations – in its own
+    # Python, so all CPU cores are used whatever the opponent. Rule of thumb:
+    # the number of logical cores (nproc). See rbml/games.py.
+    num_workers: int = 0
+    # Only without workers: games stepped in parallel threads (1 = one after
+    # another). Helps only when the opponent is slow (ISMCTS/MCTS).
     num_threads: int = 1
+    # Faster network calls with torch.compile: "none", "default" (needs a
+    # GPU with compute capability 7.0+, i.e. not a GTX 10xx, or the CPU), or
+    # "cudagraphs". Changes speed only, never results; first update is slower
+    # (compiling). If it fails on your machine, use "none".
+    compile_model: str = "none"
 
     # PPO
     learning_rate: float = 2.5e-4

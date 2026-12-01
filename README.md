@@ -75,6 +75,8 @@ Key settings:
 | `opponent` | `random`, `scripted`, `mcts:sims=N`, `ismcts:sims=N` |
 | `num_envs`, `num_steps`, `num_threads` | games played at once, steps per game per update, threads (use ~CPU cores for ISMCTS) |
 | `device` | `auto`, `cpu` or `cuda` (the token model trains ~3× faster on a GPU) |
+| `num_workers` | worker processes that play the games, so all cores are used (try the number of logical cores; 0 = everything in one process) |
+| `compile_model` | `none` / `default` / `cudagraphs`: faster network calls with `torch.compile` (speed only; check with `profile_training.py`) |
 
 ## Other tools
 
@@ -86,6 +88,7 @@ Key settings:
 | `python web/relay.py --run runs/<run> --model model_<n>.pt` | play against a trained agent in the browser (open the address it prints) |
 | `python web/sync_test.py` | checks the browser game and the Python copy stay identical |
 | `python scripts/inspect_choices.py` | shows decisions as the agent sees them, and flags any where different choices look identical |
+| `python tests/test_games.py` | checks that worker processes play exactly the same games as one process |
 | `python tests/test_choices.py` | checks that splitting decisions into steps (card, then targets) keeps every action reachable |
 
 ## Layout
