@@ -23,8 +23,8 @@ class Config:
     #   "fiora,ahri,zed"         one of these three
     #   "all,-fiora,-zed"        every deck except Fiora and Zed (e.g. held out)
     #   "fiora,decks/fiora_swapped.txt"   Fiora or your own deck file
-    learner_decks: str = "fiora"
-    opponent_decks: str = "yi_rebuild"
+    learner_decks: str = "yi_rebuild"
+    opponent_decks: str = "all"
     opponent: str = "random"        # any alpharune agent: "random", "scripted", "ismcts:sims=20", ...
     max_decisions: int = 3000       # games longer than this end as a draw
     # Play the learner's moves that have only one legal action (≈38% of them,
