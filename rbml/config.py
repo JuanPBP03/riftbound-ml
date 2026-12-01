@@ -25,7 +25,14 @@ class Config:
     #   "fiora,decks/fiora_swapped.txt"   Fiora or your own deck file
     learner_decks: str = "yi_rebuild"
     opponent_decks: str = "all"
-    opponent: str = "random"        # any alpharune agent: "random", "scripted", "ismcts:sims=20", ...
+    # The opponent: any alpharune agent ("random", "scripted", "mcts:sims=100",
+    # "ismcts:sims=50", ...), or a mix, each game drawing one: agents joined
+    # with "+", each optionally weighted with "N*". Examples:
+    #   "scripted"                        always scripted
+    #   "scripted+mcts:sims=100"          half the games each
+    #   "3*scripted+mcts:sims=100"        3 in 4 scripted, 1 in 4 MCTS
+    # (Quote it on the command line: --opponent "3*scripted+mcts:sims=100".)
+    opponent: str = "random"
     max_decisions: int = 3000       # games longer than this end as a draw
     # Play the learner's moves that have only one legal action (≈38% of them,
     # mostly passing priority) automatically, without asking the network.

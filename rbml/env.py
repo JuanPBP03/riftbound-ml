@@ -88,6 +88,28 @@ def step_games(envs, actions, pool=None):
     return observations, rewards, dones, continues, [game for game in finished if game is not None]
 
 
+OPPONENT_KINDS = ("random", "random-player", "scripted", "mcts", "ismcts")
+
+
+def opponent_pool(spec):
+    """An opponent spec like "3*scripted+mcts:sims=100" → (agents, weights)."""
+    agents, weights = [], []
+    for part in (part.strip() for part in spec.split("+") if part.strip()):
+        weight, star, agent = part.partition("*")
+        if not star:
+            weight, agent = "1", part
+        if not weight.strip().isdigit() or int(weight) <= 0:
+            raise ValueError(f"opponent {part!r}: the weight before '*' must be a whole number > 0")
+        agent = agent.strip()
+        if agent.split(":")[0] not in OPPONENT_KINDS:
+            raise ValueError(f"unknown opponent {agent!r}; use one of {', '.join(OPPONENT_KINDS)}")
+        agents.append(agent)
+        weights.append(int(weight))
+    if not agents:
+        raise ValueError(f"opponent spec {spec!r} is empty")
+    return agents, weights
+
+
 def deck_name(deck_path):
     return os.path.splitext(os.path.basename(deck_path))[0]
 
@@ -98,7 +120,10 @@ class RiftboundEnv:
         self.learner_decks = deck_pool(cfg.learner_decks, cfg.alpharune_dir)
         self.opponent_decks = deck_pool(cfg.opponent_decks, cfg.alpharune_dir)
         self.deck_random = random.Random(seed)       # own generator: same seed → same deck sequence
-        self.opponent = cfg.opponent
+        self.opponents, self.opponent_weights = opponent_pool(cfg.opponent)
+        # Its own generator, so adding opponents doesn't change the deck sequence.
+        self.opponent_random = random.Random(seed * 7919 + 1)
+        self.opponent = self.opponents[0]
         self.max_decisions = cfg.max_decisions
         self.representation = cfg.representation
         self.skip_forced_moves = cfg.skip_forced_moves
@@ -115,6 +140,8 @@ class RiftboundEnv:
         self.learner_seat = self.games_played % 2          # switch seats every game
         self.learner_deck = self.deck_random.choice(self.learner_decks)
         self.opponent_deck = self.deck_random.choice(self.opponent_decks)
+        if len(self.opponents) > 1:
+            self.opponent = self.opponent_random.choices(self.opponents, self.opponent_weights)[0]
         if self.learner_seat == 0:
             player1_deck, player2_deck = self.learner_deck, self.opponent_deck
         else:
@@ -156,6 +183,7 @@ class RiftboundEnv:
                               "seat": self.learner_seat, "went_first": self.learner_went_first,
                               "learner_deck": deck_name(self.learner_deck),
                               "opponent_deck": deck_name(self.opponent_deck),
+                              "opponent": self.opponent,
                               "end_reason": end_reason or "max_decisions"}
             return None, reward, True
         return self._observe(), reward, False

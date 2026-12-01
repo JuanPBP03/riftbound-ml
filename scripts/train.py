@@ -107,6 +107,11 @@ def train(cfg: Config):
             writer.add_scalar("games/win_rate", win_rate, total_decisions)
             writer.add_scalar("games/length", np.mean([game["length"] for game in finished_games]),
                               total_decisions)
+            opponents = sorted({game["opponent"] for game in finished_games})
+            if len(opponents) > 1:                         # a mix: also the win rate against each
+                for opponent in opponents:
+                    against = [game["outcome"] == 1.0 for game in finished_games if game["opponent"] == opponent]
+                    writer.add_scalar(f"games/win_rate_vs/{opponent}", np.mean(against), total_decisions)
         else:
             win_rate = float("nan")
         writer.add_scalar("games/engine_errors", games.engine_errors(), total_decisions)
