@@ -1,3 +1,4 @@
 [submodule "external/alpharune"]
 	path = external/alpharune
 	url = https://github.com/chorlick/alpharune
+	ignore = dirty
