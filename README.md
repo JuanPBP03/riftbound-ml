@@ -64,7 +64,13 @@ tensorboard --logdir runs        # then open http://localhost:6006
 ```
 
 Each run gets a folder in `runs/` with its `config.json`, TensorBoard logs and
-checkpoints (`model_<decisions>.pt`).
+checkpoints (`model_<decisions>.pt`), plus `resume.pt` to continue an interrupted run
+exactly where its last checkpoint left it (same learning-rate schedule, optimizer state
+and log curve; use a small `--save_every` on Colab):
+
+```bash
+python scripts/train.py --resume runs/<run>/resume.pt [--num_workers N] [--device cuda]
+```
 
 Key settings:
 

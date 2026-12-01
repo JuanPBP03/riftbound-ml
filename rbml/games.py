@@ -35,7 +35,7 @@ def make_games(cfg):
 
 
 def env_seed(cfg, env_index):
-    return cfg.seed * 100 + env_index
+    return cfg.seed * 100 + env_index + cfg.game_seed_offset * 100_000
 
 
 def stack(observations):

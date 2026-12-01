@@ -20,6 +20,10 @@ from rbml.ppo import compute_advantages, policy, ppo_update
 
 
 def train(cfg: Config):
+    checkpoint = None
+    if cfg.resume:
+        checkpoint = torch.load(cfg.resume, map_location="cpu", weights_only=False)
+        cfg = resumed_config(checkpoint["config"], cfg)
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
     if cfg.device == "auto":
@@ -27,31 +31,43 @@ def train(cfg: Config):
     else:
         device = torch.device(cfg.device)
     print(f"training on: {device}, representation: {cfg.representation}")
-    run_dir = os.path.join(cfg.run_dir, f"{cfg.run_name or 'run'}_{time.strftime('%Y-%m-%d_%H%M%S')}")
-    os.makedirs(run_dir, exist_ok=True)
-    with open(os.path.join(run_dir, "config.json"), "w") as config_file:
-        json.dump(dataclasses.asdict(cfg), config_file, indent=2)
+    if checkpoint is not None:
+        run_dir = os.path.dirname(os.path.abspath(cfg.resume))    # the same run folder: logs continue
+        print(f"resuming {run_dir} after update {checkpoint['update']} "
+              f"({checkpoint['total_decisions']} decisions)")
+    else:
+        run_dir = os.path.join(cfg.run_dir, f"{cfg.run_name or 'run'}_{time.strftime('%Y-%m-%d_%H%M%S')}")
+        os.makedirs(run_dir, exist_ok=True)
+        with open(os.path.join(run_dir, "config.json"), "w") as config_file:
+            json.dump(dataclasses.asdict(cfg), config_file, indent=2)
     # Imported here, not at the top: worker processes re-import this file when
     # they start, and TensorBoard pulls in TensorFlow where it's installed
     # (Colab), which floods the output with its start-up messages.
     from torch.utils.tensorboard import SummaryWriter
-    writer = SummaryWriter(run_dir)
+    # purge_step: on resume, drop anything logged after the checkpoint (it is replayed)
+    writer = SummaryWriter(run_dir, purge_step=checkpoint["total_decisions"] + 1 if checkpoint else None)
 
     games = make_games(cfg)            # before anything touches the GPU (worker processes)
     model = make_model(cfg).to(device)
-    if cfg.init_model:
+    if cfg.init_model and checkpoint is None:
         model.load_state_dict(torch.load(cfg.init_model, map_location=device))
-        print(f"continuing from {cfg.init_model}")
+        print(f"starting from the weights in {cfg.init_model}")
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.learning_rate, eps=1e-5)
+    first_update, total_decisions = 1, 0
+    if checkpoint is not None:
+        model.load_state_dict(checkpoint["model"])
+        optimizer.load_state_dict(checkpoint["optimizer"])
+        restore_random_state(checkpoint["random_state"])
+        first_update, total_decisions = checkpoint["update"] + 1, checkpoint["total_decisions"]
 
     observation = to_device(games.reset(), device)
     example_observation = {part: batch[0] for part, batch in observation.items()}
     buffer = RolloutBuffer(cfg.num_steps, cfg.num_envs, example_observation, device)
     starts_new_game = torch.zeros(cfg.num_envs, device=device)
     num_updates = max(1, cfg.total_steps // (cfg.num_envs * cfg.num_steps))
-    total_decisions, start_time = 0, time.time()
+    start_time, decisions_at_start = time.time(), total_decisions
 
-    for update in range(1, num_updates + 1):
+    for update in range(first_update, num_updates + 1):
         # Learning-rate annealing: full rate at the start, close to 0 at the end.
         optimizer.param_groups[0]["lr"] = cfg.learning_rate * (1 - (update - 1) / num_updates)
 
@@ -94,15 +110,67 @@ def train(cfg: Config):
         else:
             win_rate = float("nan")
         writer.add_scalar("games/engine_errors", games.engine_errors(), total_decisions)
-        decisions_per_second = total_decisions / (time.time() - start_time)
+        decisions_per_second = (total_decisions - decisions_at_start) / (time.time() - start_time)
         print(f"update {update}/{num_updates}  games {len(finished_games)}  "
               f"win rate {win_rate:.2f}  {decisions_per_second:.0f} decisions/s")
         if update % cfg.save_every == 0 or update == num_updates:
             torch.save(model.state_dict(), os.path.join(run_dir, f"model_{total_decisions}.pt"))
+            writer.flush()
+            save_resume_checkpoint(run_dir, cfg, model, optimizer, update, total_decisions)
 
     writer.close()
     games.close()
     return run_dir
+
+
+# ─── Resuming ─────────────────────────────────────────────────────────────────
+
+# Settings that change only speed, not results: a resumed run may use other
+# values (e.g. a different machine). Everything else comes from the checkpoint.
+SPEED_ONLY_SETTINGS = ("device", "num_workers", "num_threads")
+
+
+def save_resume_checkpoint(run_dir, cfg, model, optimizer, update, total_decisions):
+    """resume.pt: everything to continue this run (overwritten each time).
+    Written to a temporary file first, so a disconnect mid-write can't leave a
+    broken checkpoint behind."""
+    checkpoint = {
+        "config": dataclasses.asdict(cfg),
+        "model": model.state_dict(),
+        "optimizer": optimizer.state_dict(),
+        "update": update,
+        "total_decisions": total_decisions,
+        "random_state": {"torch": torch.get_rng_state(), "numpy": np.random.get_state(),
+                         "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None},
+    }
+    temporary = os.path.join(run_dir, "resume.pt.tmp")
+    torch.save(checkpoint, temporary)
+    os.replace(temporary, os.path.join(run_dir, "resume.pt"))
+
+
+def resumed_config(saved, given):
+    """The checkpoint's settings, with only the speed-only ones taken from this
+    command line. The games get new seeds (game_seed_offset), so the resumed
+    run doesn't replay the games its first part started with."""
+    defaults = dataclasses.asdict(Config())
+    known = {name: value for name, value in saved.items() if name in defaults}
+    for name in SPEED_ONLY_SETTINGS:
+        known[name] = getattr(given, name)
+    ignored = [name for name, value in dataclasses.asdict(given).items()
+               if name not in SPEED_ONLY_SETTINGS + ("resume",) and value != defaults[name]
+               and value != known.get(name)]
+    if ignored:
+        print(f"resuming: ignoring {', '.join(ignored)} (a resumed run keeps its settings)")
+    known["resume"] = given.resume
+    known["game_seed_offset"] = saved.get("game_seed_offset", 0) + 1
+    return Config(**known)
+
+
+def restore_random_state(state):
+    torch.set_rng_state(state["torch"])
+    np.random.set_state(state["numpy"])
+    if state.get("cuda") is not None and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(state["cuda"])
 
 
 def to_device(observation, device):

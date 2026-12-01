@@ -73,6 +73,15 @@ class Config:
     # The date-time keeps two runs with the same name from overwriting each other.
     run_name: str = ""
     save_every: int = 20            # updates between checkpoints
+    # Continue an interrupted run exactly where its last checkpoint left it:
+    # the path to its resume.pt. Weights, optimizer, learning-rate schedule,
+    # counters and every setting come from the checkpoint (only device,
+    # num_workers and num_threads, which change speed but not results, can
+    # differ). Logs continue in the same run folder.
+    resume: str = ""
+    # Internal: shifts the games' seeds so a resumed run doesn't replay the
+    # games it played at its start. Set by resume; leave at 0.
+    game_seed_offset: int = 0
 
 
 def config_from_command_line(argv=None):
