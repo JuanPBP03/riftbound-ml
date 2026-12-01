@@ -71,6 +71,8 @@ def check_model(representation):
     assert value.shape == (2,), f"value should be (batch,), got {tuple(value.shape)}"
     assert torch.isfinite(action_scores).all() and torch.isfinite(value).all(), "NaN/inf in model output"
     check_trimming(make_model(cfg), observation)
+    cfg = Config(representation=representation, value_sees_choice=True)     # the variant too
+    check_trimming(make_model(cfg), observation)
 
 
 def check_trimming(model, observation):

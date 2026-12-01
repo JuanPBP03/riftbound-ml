@@ -19,6 +19,20 @@ from rbml.model import make_model
 from rbml.ppo import compute_advantages, policy, ppo_update
 
 
+def widen_value_head(weights, model):
+    """Starting with value_sees_choice from a model trained without it: the
+    value head's first layer takes more inputs now. The old weights go in
+    the columns they had, the new columns (the options' average) start at
+    0, so the value starts out exactly as the old model's."""
+    name = "value_head.0.weight"
+    old, new = weights.get(name), model.state_dict()[name]
+    if old is not None and old.shape[1] < new.shape[1] and old.shape[0] == new.shape[0]:
+        widened = torch.zeros_like(new)
+        widened[:, :old.shape[1]] = old
+        weights[name] = widened
+        print("value_sees_choice: the value head's new inputs start at 0")
+
+
 def train(cfg: Config):
     checkpoint = None
     if cfg.resume:
@@ -50,7 +64,10 @@ def train(cfg: Config):
     games = make_games(cfg)            # before anything touches the GPU (worker processes)
     model = make_model(cfg).to(device)
     if cfg.init_model and checkpoint is None:
-        model.load_state_dict(torch.load(cfg.init_model, map_location=device))
+        weights = torch.load(cfg.init_model, map_location=device)
+        weights = weights["model"] if "model" in weights else weights      # resume.pt or model_<n>.pt
+        widen_value_head(weights, model)
+        model.load_state_dict(weights)
         print(f"starting from the weights in {cfg.init_model}")
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.learning_rate, eps=1e-5)
     first_update, total_decisions = 1, 0

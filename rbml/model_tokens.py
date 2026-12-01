@@ -8,6 +8,7 @@ The forward pass, in four steps (one method each):
   3. score_actions   for each action: [summary, its features, the units it points at,
                      and (optional) its own view of the board] → one score
   4. value           the global token's final vector → how good the position is
+                     (with value_sees_choice: + the average of the options' summaries)
 
 Building blocks:
   CardEmbedding  card id → 32 numbers   (the ID variant; swap for text later)
@@ -17,7 +18,7 @@ import torch
 import torch.nn as nn
 
 from rbml import observation_layout as layout
-from rbml.model import squash
+from rbml.model import mean_of_options, squash
 
 TOKEN_SIZE = 64          # length of every token inside the encoder
 CARD_EMBEDDING_SIZE = 32
@@ -66,9 +67,10 @@ class TokenInput(nn.Module):
 
 
 class TokenAttention(nn.Module):
-    def __init__(self, cross_attention=True):
+    def __init__(self, cross_attention=True, value_sees_choice=False):
         super().__init__()
         self.use_cross_attention = cross_attention
+        self.value_sees_choice = value_sees_choice
         # Shared by every token type, the legends and the actions:
         self.card_embedding = CardEmbedding()
 
@@ -103,7 +105,8 @@ class TokenAttention(nn.Module):
             nn.Linear(scorer_input_size, 128), nn.ReLU(), nn.Linear(128, 1))
 
         # Step 4: value
-        self.value_head = nn.Sequential(nn.Linear(TOKEN_SIZE, 128), nn.ReLU(), nn.Linear(128, 1))
+        value_input_size = TOKEN_SIZE + (ACTION_SUMMARY_SIZE if value_sees_choice else 0)
+        self.value_head = nn.Sequential(nn.Linear(value_input_size, 128), nn.ReLU(), nn.Linear(128, 1))
 
     # ── The forward pass ─────────────────────────────────────────────────────
 
@@ -113,8 +116,13 @@ class TokenAttention(nn.Module):
         summary = encoded[:, 0]                                      # the global token
         num_units = observation["units"].shape[1]
         unit_vectors = encoded[:, units_start:units_start + num_units]
-        action_scores = self.score_actions(observation, summary, unit_vectors, encoded, token_mask)
-        value = self.value_head(summary).squeeze(-1)                 # (batch,)
+        action_summaries = self.encode_actions(observation["actions"])          # (batch, 64, 64)
+        action_scores = self.score_actions(observation, summary, action_summaries, unit_vectors,
+                                           encoded, token_mask)
+        value_input = summary
+        if self.value_sees_choice:                                   # + the options' average
+            value_input = torch.cat([summary, mean_of_options(action_summaries, observation["mask"])], -1)
+        value = self.value_head(value_input).squeeze(-1)             # (batch,)
         return action_scores, value
 
     # ── Step 1 ───────────────────────────────────────────────────────────────
@@ -166,10 +174,9 @@ class TokenAttention(nn.Module):
 
     # ── Step 3 ───────────────────────────────────────────────────────────────
 
-    def score_actions(self, observation, summary, unit_vectors, encoded, token_mask):
+    def score_actions(self, observation, summary, action_summaries, unit_vectors, encoded, token_mask):
         """One score per action row from [summary, action features, pointed-at units,
         and the action's own view of the board if cross-attention is on]."""
-        action_summaries = self.encode_actions(observation["actions"])          # (batch, 64, 64)
         pointed = self.pointed_unit_vectors(observation["action_target"], unit_vectors)
         summary_per_action = summary.unsqueeze(1).expand(-1, action_summaries.shape[1], -1)
         parts = [summary_per_action, action_summaries, pointed]

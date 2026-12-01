@@ -45,6 +45,12 @@ class Config:
     # Tokens only: each action also looks over the encoded board with its own
     # attention (cross-attention), on top of the global summary. False = ablation.
     cross_attention: bool = True
+    # The value head also sees the options being chosen between (their average),
+    # so within one decision split into steps (a spell, then its target) it can
+    # tell "about to play Rampage" from "nothing chosen yet". The target pick is
+    # then judged against the value of having chosen Rampage, not of the bare
+    # board: a lower-noise learning signal for target picks. Both models.
+    value_sees_choice: bool = False
 
     # Training length
     total_steps: int = 200_000      # learner decisions in total

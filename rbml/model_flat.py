@@ -10,7 +10,7 @@ limitation the token model is meant to fix.
 import torch
 import torch.nn as nn
 
-from rbml.model import squash
+from rbml.model import mean_of_options, squash
 from rbml.observation_layout import ACTION_FEATURE_SIZE, STATE_SIZE
 
 STATE_SUMMARY_SIZE = 256
@@ -18,15 +18,17 @@ ACTION_SUMMARY_SIZE = 64
 
 
 class FlatMLP(nn.Module):
-    def __init__(self):
+    def __init__(self, value_sees_choice=False):
         super().__init__()
+        self.value_sees_choice = value_sees_choice
         self.state_encoder = nn.Sequential(
             nn.Linear(STATE_SIZE, STATE_SUMMARY_SIZE), nn.ReLU(),
             nn.Linear(STATE_SUMMARY_SIZE, STATE_SUMMARY_SIZE), nn.ReLU())
         self.action_encoder = nn.Sequential(nn.Linear(ACTION_FEATURE_SIZE, ACTION_SUMMARY_SIZE), nn.ReLU())
         self.action_scorer = nn.Sequential(
             nn.Linear(STATE_SUMMARY_SIZE + ACTION_SUMMARY_SIZE, 128), nn.ReLU(), nn.Linear(128, 1))
-        self.value_head = nn.Sequential(nn.Linear(STATE_SUMMARY_SIZE, 128), nn.ReLU(), nn.Linear(128, 1))
+        value_input_size = STATE_SUMMARY_SIZE + (ACTION_SUMMARY_SIZE if value_sees_choice else 0)
+        self.value_head = nn.Sequential(nn.Linear(value_input_size, 128), nn.ReLU(), nn.Linear(128, 1))
 
     def forward(self, observation):
         state_summary = self.state_encoder(squash(observation["state"]))        # (batch, 256)
@@ -37,5 +39,8 @@ class FlatMLP(nn.Module):
         scorer_input = torch.cat([state_per_action, action_summaries], dim=-1)
         action_scores = self.action_scorer(scorer_input).squeeze(-1)            # (batch, 64)
 
-        value = self.value_head(state_summary).squeeze(-1)                      # (batch,)
+        value_input = state_summary
+        if self.value_sees_choice:                                              # + the options' average
+            value_input = torch.cat([state_summary, mean_of_options(action_summaries, observation["mask"])], -1)
+        value = self.value_head(value_input).squeeze(-1)                        # (batch,)
         return action_scores, value

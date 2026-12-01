@@ -23,11 +23,21 @@ def make_model(cfg):
     """The network that matches config.representation."""
     if cfg.representation == "flat":
         from rbml.model_flat import FlatMLP
-        return FlatMLP()
+        return FlatMLP(value_sees_choice=cfg.value_sees_choice)
     if cfg.representation == "tokens":
         from rbml.model_tokens import TokenAttention
-        return TokenAttention(cross_attention=cfg.cross_attention)
+        return TokenAttention(cross_attention=cfg.cross_attention, value_sees_choice=cfg.value_sees_choice)
     raise ValueError(f"unknown representation {cfg.representation!r}")
+
+
+def mean_of_options(action_summaries, mask):
+    """The average of the legal options' summaries (padding rows left out):
+    what the value head sees of the choice when value_sees_choice is on.
+    Within a decision split into steps, every option of a later step carries
+    what was picked before (the spell, the first target) and the step flags,
+    so the average says what has been chosen so far. (batch, size)."""
+    weights = mask.unsqueeze(-1).to(action_summaries.dtype)
+    return (action_summaries * weights).sum(1) / weights.sum(1).clamp(min=1)
 
 
 def squash(values):

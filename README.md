@@ -77,6 +77,7 @@ Key settings:
 | Setting | Meaning |
 |---|---|
 | `representation` | `flat` (MLP on alpharune's feature vector) or `tokens` (attention model) |
+| `value_sees_choice` | `true`: the value head also sees the options being chosen between, so a spell's target pick is judged against the value of having chosen that spell (default `false`; `--init_model` from a model without it works, its value starts out unchanged) |
 | `learner_decks`, `opponent_decks` | deck pools, e.g. `"fiora"`, `"all,-zed"`, or paths to your own deck files |
 | `opponent` | `random`, `scripted`, `mcts:sims=N`, `ismcts:sims=N`, or a mix like `"3*scripted+mcts:sims=100"` (each game draws one) |
 | `num_envs`, `num_steps`, `num_threads` | games played at once, steps per game per update, threads (use ~CPU cores for ISMCTS) |
