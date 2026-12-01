@@ -91,7 +91,7 @@ Key settings:
 | `python scripts/match_agents.py ismcts:sims=30 scripted --games 200 --threads 12` | strength of built-in agents against each other, with a 95% CI |
 | `python scripts/evaluate.py runs/<run>/model_<n>.pt scripted --games 500` | any two players (checkpoints and/or built-in agents): win rate with a 95% CI, plus a CSV with one row per game in `evaluations/` |
 | `python scripts/profile_training.py --representation tokens --device cuda` | where training time goes |
-| `python web/relay.py --run runs/<run> --model model_<n>.pt` | play against a trained agent in the browser (open the address it prints): the board with card images; click a highlighted card for its actions, hover over an action to see the cards it uses; alpharune's text page is at `/classic` |
+| `python web/relay.py --model runs/<run>/model_<n>.pt` | play against a trained agent in the browser (open the address it prints): the board with card images; click a highlighted card for its actions, hover over an action to see the cards it uses; alpharune's text page is at `/classic` |
 | `python web/relay.py --agent scripted` | the same, against a built-in agent |
 | `python web/sync_test.py` | checks the browser game and the Python copy stay identical |
 | `python scripts/inspect_choices.py` | shows decisions as the agent sees them, and flags any where different choices look identical |

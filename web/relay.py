@@ -1,6 +1,6 @@
 """Play against your trained agent in the browser.
 
-    python web/relay.py --run runs/run_1795998710 --model model_198656.pt
+    python web/relay.py --model runs/run_1795998710/model_198656.pt
     python web/relay.py --agent scripted          (a built-in agent instead of a model)
     then open  http://127.0.0.1:8080  (you are sent on to /?seat=P1, your seat)
 
@@ -45,7 +45,7 @@ from websockets.http11 import Response
 
 from rbml import riftbound_py                                                   # noqa: E402
 from rbml.config import Config                                             # noqa: E402
-from rbml.model import make_model                                          # noqa: E402
+from rbml.checkpoint import load_model                                     # noqa: E402
 from rbml.observation import build_observation                             # noqa: E402
 from rbml.choices import ChoiceSteps                                    # noqa: E402
 from rbml.buffer import to_tensors                                         # noqa: E402
@@ -101,14 +101,8 @@ class BuiltinAgent:
 
 
 class Agent:
-    def __init__(self, run_folder, model_file, greedy):
-        with open(os.path.join(run_folder, "config.json")) as config_file:
-            saved = json.load(config_file)
-        known = Config.__dataclass_fields__
-        self.cfg = Config(**{name: value for name, value in saved.items() if name in known})
-        self.model = make_model(self.cfg)
-        self.model.load_state_dict(torch.load(os.path.join(run_folder, model_file), map_location="cpu"))
-        self.model.eval()
+    def __init__(self, checkpoint_path, greedy):
+        self.cfg, self.model = load_model(checkpoint_path)
         self.greedy = greedy
 
     def choose(self, mirror, seat):
@@ -320,10 +314,10 @@ async def main(args):
     human_seat, agent_seat = other_seat(args.agent_seat), args.agent_seat
     if args.agent:
         agent = BuiltinAgent(args.agent)
-    elif args.run and args.model:
-        agent = Agent(args.run, args.model, args.greedy)
+    elif args.model:
+        agent = Agent(args.model, args.greedy)
     else:
-        sys.exit("give --run and --model for a trained agent, or --agent for a built-in one")
+        sys.exit("give --model for a trained agent, or --agent for a built-in one")
     # Decks: by default the agent gets the first deck of its training pool and
     # you get the first deck of its opponents' pool. Names or paths both work.
     decks_folder = os.path.join(agent.cfg.alpharune_dir, "decks")
@@ -365,8 +359,8 @@ if __name__ == "__main__":
     project_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     parser.add_argument("--binary", default=os.path.join(project_folder, "build_py", "alpharune", "riftbound"),
                         help="alpharune's riftbound program (default: the one setup.sh builds)")
-    parser.add_argument("--run", default="", help="a run folder (its config.json says which model)")
-    parser.add_argument("--model", default="", help="checkpoint file inside the run folder")
+    parser.add_argument("--model", default="", help="a checkpoint: runs/<run>/model_<n>.pt or resume.pt "
+                                                    "(the run's config.json, next to it, says which network)")
     parser.add_argument("--agent", default="", help="instead of a model: a built-in agent "
                                                     "(random, scripted, mcts:sims=N, ismcts:sims=N)")
     parser.add_argument("--agent-deck", default="", help="deck name or file (default: from the run's config)")

@@ -32,8 +32,6 @@ the most likely option instead.
 """
 import argparse
 import csv
-import dataclasses
-import json
 import math
 import os
 import random
@@ -46,9 +44,9 @@ import torch
 
 from rbml import riftbound_py
 from rbml.choices import ChoiceSteps
+from rbml.checkpoint import load_model
 from rbml.config import Config
 from rbml.env import deck_pool
-from rbml.model import make_model
 from rbml.observation import build_observation
 from rbml.ppo import policy
 
@@ -63,14 +61,7 @@ class ModelPlayer:
     """A trained model, on the CPU, picking for one seat."""
 
     def __init__(self, checkpoint_path, greedy):
-        with open(os.path.join(os.path.dirname(os.path.abspath(checkpoint_path)), "config.json")) as file:
-            saved = json.load(file)
-        known = {field.name for field in dataclasses.fields(Config)}
-        self.cfg = Config(**{name: value for name, value in saved.items() if name in known})
-        self.model = make_model(self.cfg)
-        weights = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-        self.model.load_state_dict(weights["model"] if "model" in weights else weights)  # resume.pt or model_<n>.pt
-        self.model.eval()
+        self.cfg, self.model = load_model(checkpoint_path)
         self.greedy = greedy
 
     def choose(self, game, seat):
