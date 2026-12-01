@@ -11,7 +11,6 @@ import time
 
 import numpy as np
 import torch
-from torch.utils.tensorboard import SummaryWriter
 
 from rbml.buffer import RolloutBuffer
 from rbml.config import Config, config_from_command_line
@@ -32,6 +31,10 @@ def train(cfg: Config):
     os.makedirs(run_dir, exist_ok=True)
     with open(os.path.join(run_dir, "config.json"), "w") as config_file:
         json.dump(dataclasses.asdict(cfg), config_file, indent=2)
+    # Imported here, not at the top: worker processes re-import this file when
+    # they start, and TensorBoard pulls in TensorFlow where it's installed
+    # (Colab), which floods the output with its start-up messages.
+    from torch.utils.tensorboard import SummaryWriter
     writer = SummaryWriter(run_dir)
 
     games = make_games(cfg)            # before anything touches the GPU (worker processes)
