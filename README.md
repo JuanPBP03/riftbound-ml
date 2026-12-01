@@ -77,6 +77,7 @@ Key settings:
 | Setting | Meaning |
 |---|---|
 | `representation` | `flat` (MLP on alpharune's feature vector) or `tokens` (attention model) |
+| `attention_kernel` | `auto` or `math`: which GPU kernel computes attention (speed only; `math` can be much faster on older GPUs, compare with `profile_training.py`) |
 | `value_sees_choice` | `true`: the value head also sees the options being chosen between, so a spell's target pick is judged against the value of having chosen that spell (default `false`; `--init_model` from a model without it works, its value starts out unchanged) |
 | `learner_decks`, `opponent_decks` | deck pools, e.g. `"fiora"`, `"all,-zed"`, or paths to your own deck files |
 | `opponent` | `random`, `scripted`, `mcts:sims=N`, `ismcts:sims=N`, `snapshot`, `snapshot:latest`, or a mix like `"3*scripted+mcts:sims=100"` (each game draws one) |

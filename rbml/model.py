@@ -21,6 +21,7 @@ import torch
 
 def make_model(cfg):
     """The network that matches config.representation."""
+    use_attention_kernel(cfg.attention_kernel)
     if cfg.representation == "flat":
         from rbml.model_flat import FlatMLP
         return FlatMLP(value_sees_choice=cfg.value_sees_choice)
@@ -28,6 +29,16 @@ def make_model(cfg):
         from rbml.model_tokens import TokenAttention
         return TokenAttention(cross_attention=cfg.cross_attention, value_sees_choice=cfg.value_sees_choice)
     raise ValueError(f"unknown representation {cfg.representation!r}")
+
+
+def use_attention_kernel(kernel):
+    """config.attention_kernel, for the whole process (PyTorch's switch is global)."""
+    if kernel not in ("auto", "math"):
+        raise ValueError(f"attention_kernel {kernel!r}: use 'auto' or 'math'")
+    use_others = kernel == "auto"
+    torch.backends.cuda.enable_flash_sdp(use_others)
+    torch.backends.cuda.enable_mem_efficient_sdp(use_others)
+    torch.backends.cuda.enable_math_sdp(True)
 
 
 def mean_of_options(action_summaries, mask):

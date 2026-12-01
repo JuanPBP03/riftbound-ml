@@ -4,6 +4,7 @@ The forward pass, in four steps (one method each):
 
   1. make_tokens     every row of every token table → a 64-number token;
                      global numbers + legends → one extra "global" token
+     pack            each game's real tokens moved to the front, padding cut
   2. encode          attention over all tokens (padding ignored)
   3. score_actions   for each action: [summary, its features, the units it points at,
                      and (optional) its own view of the board] → one score
@@ -120,10 +121,11 @@ class TokenAttention(nn.Module):
 
     def forward(self, observation):
         tokens, token_mask, units_start = self.make_tokens(observation)
+        tokens, token_mask, packed_position = self.pack(tokens, token_mask)
         encoded = self.encode(tokens, token_mask)                    # (batch, n_tokens, 64)
         summary = encoded[:, 0]                                      # the global token
         num_units = observation["units"].shape[1]
-        unit_vectors = encoded[:, units_start:units_start + num_units]
+        unit_vectors = self.unit_vectors(encoded, packed_position, units_start, num_units)
         action_summaries = self.encode_actions(observation["actions"])          # (batch, 64, 64)
         action_scores = self.score_actions(observation, summary, action_summaries, unit_vectors,
                                            encoded, token_mask)
@@ -154,6 +156,37 @@ class TokenAttention(nn.Module):
             mask.append(observation[f"{name}_mask"])
             position += rows.shape[1]
         return torch.cat(sequence, dim=1), torch.cat(mask, dim=1), units_start
+
+    @staticmethod
+    def pack(tokens, token_mask):
+        """Move each game's real tokens to the front (keeping their order) and
+        cut the sequence to the most real tokens any game in the batch has.
+
+        Each token table is padded to its own longest in the batch, so a game
+        with many units and another with many zone cards make everyone carry
+        both: typically more than half of the sequence is padding. Attention
+        ignores padding and doesn't depend on token order, so the results are
+        the same (to rounding) with much less work: attention's cost grows
+        with the square of the sequence length.
+
+        Returns the packed tokens and mask, and packed_position: (batch, n_tokens)
+        where each original token went. The global token stays first."""
+        # Stable sort on "is padding": real tokens first, in their original order.
+        order = torch.argsort((~token_mask).to(torch.int8), dim=1, stable=True)
+        packed_position = torch.empty_like(order)
+        packed_position.scatter_(1, order, torch.arange(order.shape[1], device=order.device).expand_as(order))
+        length = int(token_mask.sum(dim=1).max())                    # one GPU→CPU copy
+        order = order[:, :length]
+        tokens = tokens.gather(1, order.unsqueeze(-1).expand(-1, -1, tokens.shape[-1]))
+        return tokens, token_mask.gather(1, order), packed_position
+
+    @staticmethod
+    def unit_vectors(encoded, packed_position, units_start, num_units):
+        """The encoded vector of each unit row, (batch, num_units, 64), found
+        through packing. Padding unit rows get an arbitrary vector: pointers
+        only ever point at real units."""
+        positions = packed_position[:, units_start:units_start + num_units].clamp(max=encoded.shape[1] - 1)
+        return encoded.gather(1, positions.unsqueeze(-1).expand(-1, -1, encoded.shape[-1]))
 
     def make_global_token(self, observation):
         """Game numbers + both legends' card embeddings → the single global token."""

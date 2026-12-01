@@ -135,12 +135,13 @@ def report_profile(profiler, device, rows=15):
     print(events.table(sort_by="self_cpu_time_total", row_limit=rows))
     if device.type != "cuda":
         return
-    def gpu_time(event):                            # the name changed in PyTorch 2.4
-        return getattr(event, "self_device_time_total", None) or getattr(event, "self_cuda_time_total", 0)
     sort_key = "self_device_time_total" if hasattr(events[0], "self_device_time_total") else "self_cuda_time_total"
     print("One update, busiest ops on the GPU (self time):")
     print(events.table(sort_by=sort_key, row_limit=rows))
-    gpu_busy = sum(gpu_time(event) for event in events) / 1e6
+    # The GPU kernels themselves (the op rows above also count their kernels'
+    # time, so summing every row would count it twice). One stream: no overlap.
+    kernels = [event for event in profiler.events() if event.device_type == torch.autograd.DeviceType.CUDA]
+    gpu_busy = sum(event.time_range.elapsed_us() for event in kernels) / 1e6
     update_time = max(event.time_range.end for event in profiler.events()) / 1e6 - \
                   min(event.time_range.start for event in profiler.events()) / 1e6
     print(f"GPU busy {gpu_busy:.2f} s of the update's {update_time:.2f} s ({gpu_busy / update_time:.0%})\n")
