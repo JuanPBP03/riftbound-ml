@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Riftbound – you vs the agent</title>
+<style>
+  :root {
+    --card-w: 86px;  --card-h: 120px;         /* board cards (63 × 88 proportions) */
+    --hand-w: 108px; --hand-h: 151px;         /* your hand */
+    --bg: #12151c; --panel: #1b2030; --panel-2: #232a3d; --line: #2f3850;
+    --text: #e6e9f0; --muted: #8a93a8;
+    --me: #3fa7ff; --opp: #ff6b5e; --gold: #ffcf4a; --target: #ff4d6d; --ok: #3ddc97;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+               font: 13px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: grid; grid-template-columns: 1fr 360px; grid-template-rows: auto 1fr; height: 100vh; }
+
+  /* ── top bar ── */
+  #top { grid-column: 1 / 3; display: flex; align-items: center; gap: 18px; padding: 8px 14px;
+         background: var(--panel); border-bottom: 1px solid var(--line); }
+  #top .turn { font-weight: 600; font-size: 15px; }
+  #top .phase { color: var(--muted); }
+  .score { display: flex; align-items: center; gap: 6px; }
+  .score .who { font-weight: 600; min-width: 34px; }
+  .pips { display: flex; gap: 3px; }
+  .pip { width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--line); background: #0c0f15; }
+  .score.me .pip.on { background: var(--me); border-color: var(--me); }
+  .score.opp .pip.on { background: var(--opp); border-color: var(--opp); }
+  #conn { margin-left: auto; color: var(--muted); }
+  #conn.bad { color: var(--opp); }
+
+  /* ── board ── */
+  #board { overflow: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .row { display: flex; gap: 10px; align-items: stretch; }
+  .zone { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+  .zone > .title { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+                   margin-bottom: 4px; display: flex; gap: 8px; align-items: center; }
+  .zone.opp { border-top: 3px solid var(--opp); }
+  .zone.me  { border-top: 3px solid var(--me); }
+  .cards { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: var(--card-h); }
+  .grow { flex: 1; min-width: 0; }
+
+  .battlefields { display: flex; gap: 10px; }
+  .bf { flex: 1; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 6px 8px;
+        display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .bf .bf-name { display: flex; justify-content: space-between; align-items: center; font-weight: 600; }
+  .bf .ctrl { font-size: 11px; padding: 1px 7px; border-radius: 10px; background: #0c0f15; color: var(--muted); }
+  .bf .ctrl.me { background: var(--me); color: #001; }
+  .bf .ctrl.opp { background: var(--opp); color: #100; }
+  .bf .side { min-height: var(--card-h); }
+  .bf .split { border-top: 1px dashed var(--line); }
+  .bf .showdown { font-size: 11px; padding: 1px 7px; border-radius: 10px; background: var(--gold); color: #111;
+                  margin-left: 6px; }
+  .chain-owner { position: absolute; left: 3px; bottom: 3px; font-size: 10px; font-weight: 700; padding: 0 5px;
+                 border-radius: 8px; color: #111; }
+  .chain-owner.me { background: var(--me); } .chain-owner.opp { background: var(--opp); }
+  .card.resolving { box-shadow: 0 0 0 3px #fff; }
+  .bf.hl-target { outline: 3px solid var(--target); }
+  .bf.hl-source { outline: 3px solid var(--gold); }
+
+  /* ── cards ── */
+  .slot { position: relative; width: var(--card-w); height: var(--card-h); flex: none;
+          display: flex; align-items: center; justify-content: center; }
+  .slot.exh { width: var(--card-h); }
+  .card { position: relative; width: var(--card-w); height: var(--card-h); border-radius: 6px; overflow: hidden;
+          background: linear-gradient(160deg, #2e3650, #1a1f2d); border: 1px solid #3c4766;
+          transition: transform .15s, box-shadow .15s; cursor: default; }
+  .slot.exh .card { transform: rotate(90deg); filter: brightness(.7) saturate(.7); }
+  .slot.exh .card .might, .slot.exh .card .dmg { transform: rotate(-90deg); }
+  .card img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+  .card .fallback { position: absolute; inset: 0; padding: 6px; font-size: 11px; font-weight: 600;
+                    display: flex; align-items: flex-start; word-break: break-word; }
+  .card .might { position: absolute; right: 3px; bottom: 3px; background: rgba(0,0,0,.8); color: #fff;
+                 font-weight: 700; font-size: 12px; border-radius: 9px; padding: 0 6px; border: 1px solid #fff4; }
+  .card .dmg { position: absolute; right: 3px; top: 3px; background: #d62839; color: #fff; font-weight: 700;
+               font-size: 12px; border-radius: 9px; padding: 0 6px; }
+  .card.back { background: repeating-linear-gradient(45deg, #2b1f45, #2b1f45 6px, #34265a 6px, #34265a 12px);
+               border-color: #5b4a8a; }
+  .hand .slot, .hand .card { width: var(--hand-w); height: var(--hand-h); }
+  .hand .card:hover { transform: translateY(-10px); }
+  .mini .slot, .mini .card { width: 64px; height: 89px; }
+  .mini .cards { min-height: 89px; }
+
+  .card.actionable { box-shadow: 0 0 0 2px var(--ok), 0 0 10px var(--ok); cursor: pointer; }
+  .card.hl-source  { box-shadow: 0 0 0 3px var(--gold), 0 0 16px var(--gold); }
+  .card.hl-target  { box-shadow: 0 0 0 3px var(--target), 0 0 16px var(--target); }
+  .card.selected   { outline: 3px solid #fff; outline-offset: 2px; }
+
+  /* runes */
+  .runes { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .rune { width: 26px; height: 26px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+          font-size: 11px; font-weight: 700; color: #111; border: 2px solid #0008; position: relative; }
+  .rune.exh { opacity: .3; }
+  .rune.actionable { box-shadow: 0 0 0 2px var(--ok); cursor: pointer; }
+  .rune.hl-source { box-shadow: 0 0 0 3px var(--gold); }
+  .rune.hl-target { box-shadow: 0 0 0 3px var(--target); }
+  .pool { color: var(--muted); font-size: 12px; }
+  .pool b { color: var(--text); }
+
+  .piles { display: flex; flex-direction: column; gap: 4px; justify-content: center; min-width: 92px; }
+  .pile { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); }
+  .pile b { color: var(--text); }
+  .pile.clickable { cursor: pointer; text-decoration: underline dotted; }
+
+  /* ── side panel ── */
+  #side { grid-row: 2; grid-column: 2; display: flex; flex-direction: column; gap: 8px; padding: 10px;
+          background: var(--panel); border-left: 1px solid var(--line); min-height: 0; }
+  #preview { height: 300px; display: flex; align-items: center; justify-content: center; background: #0c0f15;
+             border-radius: 8px; overflow: hidden; flex: none; }
+  #preview img { max-height: 100%; max-width: 100%; }
+  #preview .name { padding: 10px; text-align: center; color: var(--muted); }
+  #prompt { font-weight: 600; min-height: 20px; }
+  #status { color: var(--muted); }
+  #status.mine { color: var(--ok); font-weight: 600; }
+  #filter { display: none; color: var(--muted); font-size: 12px; }
+  #filter a { color: var(--me); cursor: pointer; }
+  #actions { display: flex; flex-direction: column; gap: 4px; overflow: auto; flex: 1; min-height: 80px; }
+  #actions button { text-align: left; padding: 6px 9px; border-radius: 6px; border: 1px solid var(--line);
+                    background: var(--panel-2); color: var(--text); font: inherit; cursor: pointer; }
+  #actions button:hover { border-color: var(--gold); background: #2c3550; }
+  #actions button.pass { border-style: dashed; color: var(--muted); }
+  #actions button.only { border-color: var(--ok); }
+  #log { height: 150px; overflow: auto; flex: none; font: 11px/1.4 ui-monospace, monospace; color: var(--muted);
+         background: #0c0f15; border-radius: 6px; padding: 6px; }
+  #log .P1 { color: #9fd0ff; } #log .P2 { color: #ffb1aa; }
+  details { flex: none; } details pre { max-height: 300px; overflow: auto; font-size: 10px; }
+
+  #overlay { position: fixed; inset: 0; background: #000b; display: none; align-items: center; justify-content: center;
+             z-index: 10; }
+  #overlay div { background: var(--panel); padding: 28px 40px; border-radius: 12px; text-align: center; font-size: 18px; }
+  #overlay h1 { margin: 0 0 8px; }
+  #pile-view { position: fixed; inset: 10% 15%; background: var(--panel); border: 1px solid var(--line);
+               border-radius: 12px; padding: 14px; display: none; z-index: 5; overflow: auto; }
+</style>
+</head>
+<body>
+<div id="top">
+  <span class="turn" id="turn">Waiting for the game…</span>
+  <span class="phase" id="phase"></span>
+  <span class="score me" id="score-me"><span class="who">You</span><span class="pips"></span><span class="n"></span></span>
+  <span class="score opp" id="score-opp"><span class="who">Agent</span><span class="pips"></span><span class="n"></span></span>
+  <span id="conn">connecting…</span>
+</div>
+
+<div id="board">
+  <div class="row">
+    <div class="zone opp mini"><div class="title">Legend · Champion</div><div class="cards" id="opp-legend"></div></div>
+    <div class="zone opp grow mini"><div class="title">Agent's hand <span id="opp-hand-n"></span></div><div class="cards" id="opp-hand"></div></div>
+    <div class="zone opp piles" id="opp-piles"></div>
+  </div>
+  <div class="row">
+    <div class="zone opp grow"><div class="title">Agent's base <span class="runes" id="opp-runes"></span><span class="pool" id="opp-pool"></span></div>
+      <div class="cards" id="opp-base"></div></div>
+  </div>
+  <div class="zone mini" id="chain-zone" style="display:none"><div class="title">Chain · top resolves next</div>
+    <div class="cards" id="chain"></div></div>
+  <div class="battlefields" id="battlefields"></div>
+  <div class="row">
+    <div class="zone me grow"><div class="title">Your base <span class="runes" id="me-runes"></span><span class="pool" id="me-pool"></span></div>
+      <div class="cards" id="me-base"></div></div>
+  </div>
+  <div class="row">
+    <div class="zone me mini"><div class="title">Legend · Champion</div><div class="cards" id="me-legend"></div></div>
+    <div class="zone me grow hand"><div class="title">Your hand</div><div class="cards" id="me-hand"></div></div>
+    <div class="zone me piles" id="me-piles"></div>
+  </div>
+</div>
+
+<div id="side">
+  <div id="preview"><div class="name">Hover over a card to see it</div></div>
+  <div id="status">Connecting…</div>
+  <div id="prompt"></div>
+  <div id="filter">Showing actions for <b id="filter-name"></b> · <a id="filter-clear">show all</a></div>
+  <div id="actions"></div>
+  <div id="log"></div>
+  <details><summary>Full text view</summary><pre id="text"></pre></details>
+</div>
+
+<div id="overlay"><div><h1 id="overlay-title"></h1><div id="overlay-reason"></div></div></div>
+<div id="pile-view"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const mySeat = params.get('seat') === 'P2' ? 'P2' : 'P1';
+const oppSeat = mySeat === 'P1' ? 'P2' : 'P1';
+const RUNE_COLOURS = { Fury: '#ff5a4f', Calm: '#4fd18b', Mind: '#58a6ff', Body: '#ff9f43',
+                       Chaos: '#b07cff', Order: '#ffd84a' };
+// The object roles the relay attaches to each action (from the mirror game).
+const SOURCE_ROLES = ['source', 'asking'];
+const TARGET_ROLES = ['target1', 'target2', 'moved_unit', 'chosen', 'mulligan1', 'mulligan2'];
+
+let images = {};
+let frame = null;           // the last frame from the server
+let filterId = null;        // the card whose actions are shown, or null for all
+
+fetch('/card_images.json').then(r => r.json()).then(map => { images = map; if (frame) render(frame); })
+  .catch(() => {});
+
+// ── connection ──────────────────────────────────────────────────────────────
+const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?seat=${mySeat}`);
+ws.onopen = () => { $('conn').textContent = 'connected'; $('conn').classList.remove('bad');
+                    ws.send(JSON.stringify({ type: 'seat', player: mySeat }));
+                    ws.send(JSON.stringify({ type: 'request_state' })); };
+ws.onclose = () => { $('conn').textContent = 'disconnected'; $('conn').classList.add('bad'); };
+ws.onmessage = (event) => {
+  let message;
+  try { message = JSON.parse(event.data); } catch { return; }
+  if (message.type === 'decision' || message.type === 'state') {
+    if (!frame || message.decision_id !== frame.decision_id || message.player !== frame.player) filterId = null;
+    frame = message; render(message);
+  } else if (message.type === 'agent_choice') {
+    addLog('Agent', message.label);
+  } else if (message.type === 'seat') {
+    $('conn').textContent = message.ok ? `connected as ${message.player}` : `seat refused: ${message.msg}`;
+  } else if (message.type === 'err') {
+    addLog('Server', message.msg);
+  }
+};
+
+// The move list: your choices (from the buttons) and the agent's (sent by the relay).
+function addLog(who, text) {
+  const box = $('log');
+  const line = document.createElement('div');
+  line.className = who === 'You' ? mySeat : who === 'Agent' ? oppSeat : '';
+  line.textContent = `${who}: ${text}`;
+  box.appendChild(line);
+  while (box.childElementCount > 200) box.firstChild.remove();
+  box.scrollTop = box.scrollHeight;
+}
+
+// ── helpers ─────────────────────────────────────────────────────────────────
+function imageFor(name) {
+  if (!name) return null;
+  return images[name] || images[name.replace(' - ', ', ')] || images[name.replace(', ', ' - ')] || null;
+}
+
+function makeCard(object, opts = {}) {
+  const slot = document.createElement('div');
+  slot.className = 'slot' + (object.exhausted ? ' exh' : '');
+  const card = document.createElement('div');
+  card.className = 'card' + (opts.back ? ' back' : '');
+  if (object.id !== undefined) card.dataset.id = object.id;
+  if (!opts.back) {
+    addFallback(card, object.name);            // the name, under the picture (shown until it loads)
+    const url = imageFor(object.name);
+    if (url) {
+      const img = document.createElement('img');
+      img.src = url; img.alt = object.name;
+      img.onerror = () => img.remove();
+      card.appendChild(img);
+    }
+    if (opts.showMight && object.might) {
+      const might = document.createElement('span'); might.className = 'might';
+      might.textContent = object.might; card.appendChild(might);
+    }
+    if (object.damage) {
+      const damage = document.createElement('span'); damage.className = 'dmg';
+      damage.textContent = '−' + object.damage; card.appendChild(damage);
+    }
+    card.addEventListener('mouseenter', () => preview(object.name));
+  }
+  slot.appendChild(card);
+  return slot;
+}
+
+function addFallback(card, name) {
+  const text = document.createElement('div'); text.className = 'fallback'; text.textContent = name;
+  card.appendChild(text);
+}
+
+function preview(name) {
+  const box = $('preview'); box.innerHTML = '';
+  const url = imageFor(name);
+  if (url) {
+    const img = document.createElement('img'); img.src = url;
+    img.onerror = () => { box.innerHTML = ''; const div = document.createElement('div'); div.className = 'name';
+                          div.textContent = name; box.appendChild(div); };
+    box.appendChild(img);
+  } else { const div = document.createElement('div'); div.className = 'name'; div.textContent = name; box.appendChild(div); }
+}
+
+function isRune(object) { return / Rune$/.test(object.name); }
+
+function renderRunes(container, objects) {
+  container.innerHTML = '';
+  for (const rune of objects) {
+    const kind = rune.name.replace(' Rune', '');
+    const dot = document.createElement('span');
+    dot.className = 'rune' + (rune.exhausted ? ' exh' : '');
+    dot.dataset.id = rune.id;
+    dot.style.background = RUNE_COLOURS[kind] || '#aaa';
+    dot.title = `${rune.name} (${rune.exhausted ? 'exhausted' : 'ready'})`;
+    dot.textContent = kind[0];
+    dot.addEventListener('mouseenter', () => preview(rune.name));
+    container.appendChild(dot);
+  }
+}
+
+function fill(container, objects, opts) {
+  container.innerHTML = '';
+  for (const object of objects) container.appendChild(makeCard(object, opts));
+}
+
+// Legend and champion are only in the text view: "| P1  ... Score:" starts a
+// player's block, then ">> Legend Zone:" and ">> Champion Zone:" lines.
+function legendAndChampion(text) {
+  const result = { P1: [], P2: [] };
+  let player = null;
+  for (const raw of (text || '').split('\n')) {
+    const line = raw.replace(/^\|\s?/, '').replace(/\s*\|$/, '');
+    const start = line.match(/^(P[12])\s{2}.*Score:/);
+    if (start) { player = start[1]; continue; }
+    const zone = line.match(/^>> (Legend|Champion) Zone:\s+(.*)$/);
+    if (zone && player) {
+      const name = zone[2].replace(/\s*\[.*$/, '').trim();
+      if (name && !name.startsWith('(')) {
+        result[player].push({ name, exhausted: /EXHAUSTED/.test(zone[2]), role: zone[1] });
+      }
+    }
+  }
+  return result;
+}
+
+// The chain is also only in the text view: "Chain (top resolves next):" then
+// ">>> RESOLVING: Name (P1) step=1" and "[top] Name (P2)" lines, top first.
+function chainItems(text) {
+  const items = [];
+  let inChain = false;
+  for (const raw of (text || '').split('\n')) {
+    const line = raw.replace(/^\|\s?/, '').replace(/\s*\|$/, '');
+    if (/Chain \(top resolves next\)/.test(line)) { inChain = true; continue; }
+    if (!inChain) continue;
+    const item = line.match(/^\s*(?:>>> RESOLVING:|\[(?:top|bot| *)\])\s+(.*?) \((P[12])\)/);
+    if (!item) break;
+    items.push({ name: item[1], who: item[2], resolving: line.includes('RESOLVING') });
+  }
+  return items;
+}
+
+function showdownFields(text) {
+  const names = new Set();
+  for (const raw of (text || '').split('\n')) {
+    const line = raw.replace(/^\|\s?/, '');
+    if (/SHOWDOWN/.test(line) && /\[Ctrl:/.test(line)) names.add(line.split('  [Ctrl:')[0].trim());
+  }
+  return names;
+}
+
+function renderPiles(container, zone, who) {
+  container.innerHTML = '';
+  const rows = [['Deck', zone.main_deck_count], ['Runes', zone.rune_deck_count],
+                ['Trash', zone.trash.length, zone.trash], ['Banished', zone.banishment.length, zone.banishment]];
+  for (const [label, count, list] of rows) {
+    const row = document.createElement('div'); row.className = 'pile';
+    row.innerHTML = `<span>${label}</span><b>${count}</b>`;
+    if (list && list.length) {
+      row.classList.add('clickable');
+      row.onclick = () => showPile(`${who} – ${label.toLowerCase()}`, list);
+    }
+    container.appendChild(row);
+  }
+}
+
+function showPile(title, list) {
+  const view = $('pile-view'); view.innerHTML = '';
+  const head = document.createElement('div'); head.className = 'title';
+  head.innerHTML = `<b>${title}</b> (click to close)`; view.appendChild(head);
+  const cards = document.createElement('div'); cards.className = 'cards'; view.appendChild(cards);
+  fill(cards, list, {});
+  view.style.display = 'block';
+  view.onclick = () => { view.style.display = 'none'; };
+}
+
+function pips(element, score, victory) {
+  const box = element.querySelector('.pips'); box.innerHTML = '';
+  for (let i = 0; i < victory; i++) {
+    const pip = document.createElement('span'); pip.className = 'pip' + (i < score ? ' on' : '');
+    box.appendChild(pip);
+  }
+  element.querySelector('.n').textContent = `${score}/${victory}`;
+}
+
+// ── render ──────────────────────────────────────────────────────────────────
+function render(f) {
+  const zones = f.zones || {};
+  const me = zones[mySeat], opp = zones[oppSeat];
+  const turn = f.turn || {};
+  if (turn.turn_number !== undefined) {
+    $('turn').textContent = `Turn ${turn.turn_number} · ${turn.turn_player === mySeat ? 'your turn' : "agent's turn"}`;
+    $('phase').textContent = turn.phase_name || '';
+    pips($('score-me'), turn[mySeat.toLowerCase() + '_score'] || 0, turn.victory_score || 8);
+    pips($('score-opp'), turn[oppSeat.toLowerCase() + '_score'] || 0, turn.victory_score || 8);
+  }
+  if (!me || !opp) return;
+
+  const extra = legendAndChampion(f.render_text);
+  fill($('me-legend'), extra[mySeat], {});
+  fill($('opp-legend'), extra[oppSeat], {});
+
+  fill($('me-hand'), me.hand, { showMight: true });
+  const backs = Array.from({ length: opp.hand_count || 0 }, () => ({ name: '' }));
+  fill($('opp-hand'), backs, { back: true });
+  $('opp-hand-n').textContent = `(${opp.hand_count || 0})`;
+
+  for (const [who, zone, prefix] of [['You', me, 'me'], ['Agent', opp, 'opp']]) {
+    fill($(prefix + '-base'), zone.base.filter(o => !isRune(o)), { showMight: true });
+    renderRunes($(prefix + '-runes'), zone.base.filter(isRune));
+    $(prefix + '-pool').innerHTML = `energy <b>${zone.energy}</b> · power <b>${zone.power_total}</b>`;
+    renderPiles($(prefix + '-piles'), zone, who);
+  }
+
+  const chain = chainItems(f.render_text);
+  $('chain-zone').style.display = chain.length ? 'block' : 'none';
+  const chainBox = $('chain'); chainBox.innerHTML = '';
+  for (const item of chain) {
+    const slot = makeCard({ name: item.name }, {});
+    const card = slot.querySelector('.card');
+    if (item.resolving) card.classList.add('resolving');
+    const owner = document.createElement('span');
+    owner.className = 'chain-owner ' + (item.who === mySeat ? 'me' : 'opp');
+    owner.textContent = (item.resolving ? 'resolving · ' : '') + (item.who === mySeat ? 'you' : 'agent');
+    card.appendChild(owner);
+    chainBox.appendChild(slot);
+  }
+  const showdowns = showdownFields(f.render_text);
+
+  const fields = $('battlefields'); fields.innerHTML = '';
+  for (const bf of f.battlefields || []) {
+    const box = document.createElement('div'); box.className = 'bf'; box.dataset.bf = bf.id;
+    const owner = bf.controller === mySeat ? 'me' : bf.controller === oppSeat ? 'opp' : '';
+    const ownerText = bf.controller === mySeat ? 'yours' : bf.controller === oppSeat ? "agent's" : 'uncontrolled';
+    const showdown = showdowns.has(bf.name) ? '<span class="showdown">showdown</span>' : '';
+    box.innerHTML = `<div class="bf-name"><span>${escapeHtml(bf.name)}${showdown}</span><span class="ctrl ${owner}">${ownerText}</span></div>`;
+    box.querySelector('.bf-name').addEventListener('mouseenter', () => preview(bf.name.replace(/ \((P[12])'s\)$/, '')));
+    const theirs = document.createElement('div'); theirs.className = 'cards side';
+    const split = document.createElement('div'); split.className = 'split';
+    const mine = document.createElement('div'); mine.className = 'cards side';
+    fill(theirs, bf.units.filter(u => u.controller === oppSeat), { showMight: true });
+    fill(mine, bf.units.filter(u => u.controller === mySeat), { showMight: true });
+    box.append(theirs, split, mine);
+    fields.appendChild(box);
+  }
+
+  $('text').textContent = f.render_text || '';
+  renderActions(f);
+
+  if (f.game_over) {
+    $('overlay-title').textContent = f.winner === mySeat ? 'You win!' : f.winner === oppSeat ? 'The agent wins' : 'Game over';
+    $('overlay-reason').textContent = f.game_over_reason || '';
+    $('overlay').style.display = 'flex';
+  }
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+}
+
+// ── actions ─────────────────────────────────────────────────────────────────
+function objectsOf(action) {
+  const roles = action.objects || {};
+  const ids = { source: [], target: [] };
+  for (const role of SOURCE_ROLES) if (roles[role] !== undefined) ids.source.push(roles[role]);
+  for (const role of TARGET_ROLES) if (roles[role] !== undefined) ids.target.push(roles[role]);
+  if (action.card_object_id !== undefined && !ids.source.includes(action.card_object_id)) ids.source.push(action.card_object_id);
+  if (action.ability_source !== undefined && !ids.source.includes(action.ability_source)) ids.source.push(action.ability_source);
+  return ids;
+}
+
+function allIds(action) { const ids = objectsOf(action); return ids.source.concat(ids.target); }
+
+function elementsFor(id) { return document.querySelectorAll(`[data-id="${id}"]`); }
+
+function clearHighlights() {
+  document.querySelectorAll('.hl-source, .hl-target').forEach(e => e.classList.remove('hl-source', 'hl-target'));
+}
+
+function highlight(action) {
+  clearHighlights();
+  const ids = objectsOf(action);
+  for (const id of ids.source) elementsFor(id).forEach(e => e.classList.add('hl-source'));
+  for (const id of ids.target) elementsFor(id).forEach(e => e.classList.add('hl-target'));
+}
+
+function isPass(action) { return /Pass|EndTurn/.test(action.type); }
+
+function renderActions(f) {
+  const list = $('actions'); list.innerHTML = '';
+  clearHighlights();
+  document.querySelectorAll('.actionable, .selected').forEach(e => {
+    e.classList.remove('actionable', 'selected'); e.onclick = null; });
+  const mine = f.type === 'decision' && f.player === mySeat && (f.legal || []).length > 0 && !f.game_over;
+  $('status').textContent = f.game_over ? 'Game over'
+    : mine ? 'Your move' : f.engine_busy ? 'The agent is thinking…' : 'Waiting for the agent…';
+  $('status').className = mine ? 'mine' : '';
+  $('prompt').textContent = mine && f.prompt ? f.prompt.replace(/\s*\(P=P[12].*\)$/, '') : '';
+  $('filter').style.display = 'none';
+  if (!mine) return;
+
+  // Cards that take part in some action can be clicked to show only those actions.
+  const involved = new Set();
+  for (const action of f.legal) for (const id of allIds(action)) involved.add(id);
+  for (const id of involved) {
+    elementsFor(id).forEach(element => {
+      element.classList.add('actionable');
+      element.onclick = (event) => { event.stopPropagation(); filterId = filterId === id ? null : id; renderActions(f); };
+    });
+  }
+
+  let shown = f.legal;
+  if (filterId !== null) {
+    shown = f.legal.filter(action => allIds(action).includes(filterId));
+    elementsFor(filterId).forEach(e => e.classList.add('selected'));
+    const element = elementsFor(filterId)[0];
+    $('filter-name').textContent = element ? (element.querySelector('img')?.alt || element.title || element.textContent) : '';
+    $('filter').style.display = 'block';
+  }
+  for (const action of shown) {
+    const button = document.createElement('button');
+    button.textContent = action.label;
+    if (isPass(action)) button.classList.add('pass');
+    if (shown.length === 1) button.classList.add('only');
+    button.onmouseenter = () => highlight(action);
+    button.onmouseleave = clearHighlights;
+    button.onclick = () => choose(f, action.index);
+    list.appendChild(button);
+  }
+}
+
+function choose(f, index) {
+  const action = f.legal.find(a => a.index === index);
+  if (action) addLog('You', action.label);
+  ws.send(JSON.stringify({ type: 'choose', player: f.player, index, decision_id: f.decision_id }));
+  filterId = null;
+  clearHighlights();
+  $('actions').innerHTML = '';
+  $('status').textContent = 'Sent…'; $('status').className = '';
+}
+
+$('filter-clear').onclick = () => { filterId = null; if (frame) renderActions(frame); };
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') { filterId = null; if (frame) renderActions(frame); $('pile-view').style.display = 'none'; }
+});
+</script>
+</body>
+</html>

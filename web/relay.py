@@ -1,7 +1,13 @@
-"""Play against your trained agent in alpharune's web UI.
+"""Play against your trained agent in the browser.
 
     python web/relay.py --run runs/run_1795998710 --model model_198656.pt
+    python web/relay.py --agent scripted          (a built-in agent instead of a model)
     then open  http://127.0.0.1:8080  (you are sent on to /?seat=P1, your seat)
+
+The page is board.html: the board drawn with card images. Click a highlighted
+card to see only its actions; hover over an action to see the cards it uses
+(gold: the card acting, red: its targets). alpharune's own text page is still
+at /classic.
 
 How it works:
 
@@ -81,6 +87,19 @@ class Mirror:
 
 # ── The agent: the model choosing from the mirror ────────────────────────────
 
+class BuiltinAgent:
+    """One of alpharune's agents (random, scripted, mcts:sims=N, ...) in the agent's seat."""
+
+    def __init__(self, spec):
+        self.spec = spec
+        self.cfg = Config()
+        self.decisions = 0
+
+    def choose(self, mirror, seat):
+        self.decisions += 1
+        return mirror.game.agent_choose(self.spec, mirror.game.seed() * 1000 + self.decisions)
+
+
 class Agent:
     def __init__(self, run_folder, model_file, greedy):
         with open(os.path.join(run_folder, "config.json")) as config_file:
@@ -108,7 +127,7 @@ class Agent:
                 return engine_index
 
 
-async def play_agent_seat(upstream_url, agent, mirror, agent_seat):
+async def play_agent_seat(upstream_url, agent, mirror, agent_seat, browsers):
     """A second client to riftbound that takes the agent's seat and answers for it."""
     async with websockets.connect(upstream_url, max_size=None) as server:
         await server.send(json.dumps({"type": "seat", "player": agent_seat}))
@@ -134,15 +153,22 @@ async def play_agent_seat(upstream_url, agent, mirror, agent_seat):
             mirror.check(frame)
             index = agent.choose(mirror, SEAT_NUMBER[agent_seat])
             mirror.apply(frame, index)
-            print(f"agent: {frame['legal'][index]['label']}", flush=True)
+            label = frame["legal"][index]["label"]
+            print(f"agent: {label}", flush=True)
+            for browser in list(browsers):                 # for the page's move list
+                try:
+                    await browser.send(json.dumps({"type": "agent_choice", "label": label}))
+                except websockets.ConnectionClosed:
+                    pass
             await server.send(json.dumps({"type": "choose", "player": agent_seat,
                                           "index": index, "decision_id": frame["decision_id"]}))
 
 
 # ── The browser side: pass everything through, record your choices ──────────
 
-def make_browser_handler(upstream, mirror, human_seat):
+def make_browser_handler(upstream, mirror, human_seat, browsers):
     async def handle_browser(browser):
+        browsers.add(browser)
         upstream_url = upstream.replace("http", "ws") + browser.request.path   # keeps ?seat=P1
         pending = {}                                       # (player, decision_id) → frame
         async with websockets.connect(upstream_url, max_size=None) as server:
@@ -156,6 +182,8 @@ def make_browser_handler(upstream, mirror, human_seat):
                     if (frame.get("type") == "decision" and frame.get("player") == human_seat
                             and frame.get("legal")):
                         pending[(frame["player"], frame["decision_id"])] = frame
+                        if add_action_objects(frame, mirror, human_seat):
+                            message = json.dumps(frame)
                     await browser.send(message)
 
             async def browser_to_server():
@@ -177,7 +205,23 @@ def make_browser_handler(upstream, mirror, human_seat):
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in tasks:
                 task.cancel()
+        browsers.discard(browser)
     return handle_browser
+
+
+OBJECT_ROLES = list(riftbound_py.Env.action_object_columns())
+
+
+def add_action_objects(frame, mirror, seat):
+    """Name the cards each of your actions uses (from the mirror), so the page
+    can highlight them: {"source": id, "target1": id, ...} per action."""
+    game = mirror.game
+    if game.done() or game.current_player() != SEAT_NUMBER[seat] or game.num_legal() != len(frame["legal"]):
+        return False
+    _, objects = game.legal_action_rows()
+    for action, row in zip(frame["legal"], objects):
+        action["objects"] = {role: int(object_id) for role, object_id in zip(OBJECT_ROLES, row) if object_id >= 0}
+    return True
 
 
 def card_image_map(gallery_path):
@@ -222,22 +266,39 @@ def replace_card_images(page, images):
     return page[:start] + table + page[start + length:]
 
 
+BOARD_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "board.html")
+
+
 def make_page_forwarder(upstream, human_seat, card_images):
-    """Plain web requests (the page itself) are fetched from riftbound and passed on."""
+    """Plain web requests: board.html at /, the image table, and alpharune's own
+    page (fetched from riftbound) at /classic."""
     no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    images_json = json.dumps(card_images).encode()
+
+    def reply(content_type, body):
+        return Response(200, "OK", Headers([("Content-Type", content_type),
+                                            ("Content-Length", str(len(body))),
+                                            ("Cache-Control", "no-store")]), body)
 
     def forward_page(connection, request):
         if request.headers.get("Upgrade", "").lower() == "websocket":
             return None                                    # a websocket: handled above
-        if request.path in ("", "/"):
-            # The page only takes a seat if its address says which (?seat=P1);
-            # without it, it just watches and shows "Engine is thinking" forever.
-            return Response(302, "Found", Headers([("Location", f"/?seat={human_seat}"),
+        path, _, query = request.path.partition("?")
+        if path in ("", "/", "/classic") and "seat=" not in query:
+            # The pages only take a seat if their address says which (?seat=P1);
+            # without it, they just watch.
+            return Response(302, "Found", Headers([("Location", f"{path or '/'}?seat={human_seat}"),
                                                    ("Content-Length", "0")]))
+        if path == "/":
+            with open(BOARD_PAGE, "rb") as page:
+                return reply("text/html; charset=utf-8", page.read())
+        if path == "/card_images.json":
+            return reply("application/json", images_json)
+        upstream_path = "/?" + query if path == "/classic" else request.path
         try:
-            with no_proxy.open(upstream + request.path, timeout=5) as reply:
-                body = reply.read()
-                content_type = reply.headers.get("Content-Type", "text/html")
+            with no_proxy.open(upstream + upstream_path, timeout=5) as reply_from_riftbound:
+                body = reply_from_riftbound.read()
+                content_type = reply_from_riftbound.headers.get("Content-Type", "text/html")
             if "html" in content_type:
                 body = replace_card_images(body.decode(), card_images).encode()
             return Response(200, "OK", Headers([("Content-Type", content_type),
@@ -257,7 +318,12 @@ def other_seat(seat):
 async def main(args):
     seed = args.seed or random.randrange(1, 2**31)
     human_seat, agent_seat = other_seat(args.agent_seat), args.agent_seat
-    agent = Agent(args.run, args.model, args.greedy)
+    if args.agent:
+        agent = BuiltinAgent(args.agent)
+    elif args.run and args.model:
+        agent = Agent(args.run, args.model, args.greedy)
+    else:
+        sys.exit("give --run and --model for a trained agent, or --agent for a built-in one")
     # Decks: by default the agent gets the first deck of its training pool and
     # you get the first deck of its opponents' pool. Names or paths both work.
     decks_folder = os.path.join(agent.cfg.alpharune_dir, "decks")
@@ -279,14 +345,15 @@ async def main(args):
     mirror = Mirror(deck1, deck2, seed)
     card_images = card_image_map(os.path.join(agent.cfg.alpharune_dir, "cards", "raw", "gallery_raw.json"))
     print(f"seed {seed}; agent plays {agent_seat} with {os.path.basename(agent_deck)} "
-          f"({agent.cfg.representation} model), you play {human_seat} with {os.path.basename(human_deck)}")
+          f"({args.agent or agent.cfg.representation + ' model'}), you play {human_seat} with {os.path.basename(human_deck)}")
 
     try:
         await asyncio.sleep(1.0)                           # let riftbound start
-        async with serve(make_browser_handler(upstream, mirror, human_seat), "127.0.0.1", args.port,
+        browsers = set()                                   # open pages, told the agent's moves
+        async with serve(make_browser_handler(upstream, mirror, human_seat, browsers), "127.0.0.1", args.port,
                          process_request=make_page_forwarder(upstream, human_seat, card_images), max_size=None):
             print(f"open  http://127.0.0.1:{args.port}/?seat={human_seat}", flush=True)
-            await play_agent_seat(upstream.replace("http", "ws") + "/ws", agent, mirror, agent_seat)
+            await play_agent_seat(upstream.replace("http", "ws") + "/ws", agent, mirror, agent_seat, browsers)
             await asyncio.sleep(3)                         # let the page show the final frame
     finally:
         server.kill()
@@ -298,8 +365,10 @@ if __name__ == "__main__":
     project_folder = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     parser.add_argument("--binary", default=os.path.join(project_folder, "build_py", "alpharune", "riftbound"),
                         help="alpharune's riftbound program (default: the one setup.sh builds)")
-    parser.add_argument("--run", required=True, help="a run folder (its config.json says which model)")
-    parser.add_argument("--model", required=True, help="checkpoint file inside the run folder")
+    parser.add_argument("--run", default="", help="a run folder (its config.json says which model)")
+    parser.add_argument("--model", default="", help="checkpoint file inside the run folder")
+    parser.add_argument("--agent", default="", help="instead of a model: a built-in agent "
+                                                    "(random, scripted, mcts:sims=N, ismcts:sims=N)")
     parser.add_argument("--agent-deck", default="", help="deck name or file (default: from the run's config)")
     parser.add_argument("--human-deck", default="", help="deck name or file (default: from the run's config)")
     parser.add_argument("--agent-seat", default="P2", choices=["P1", "P2"])
