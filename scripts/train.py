@@ -56,7 +56,7 @@ def train(cfg: Config):
         # 1. Play: collect num_steps decisions in every game
         finished_games = []
         for step in range(cfg.num_steps):
-            with torch.inference_mode():
+            with torch.no_grad():
                 distribution, value = policy(fast_model, observation)
                 action = distribution.sample()
                 log_prob = distribution.log_prob(action)
@@ -73,7 +73,7 @@ def train(cfg: Config):
             total_decisions += cfg.num_envs
 
         # 2. Score each action, 3. Learn from them
-        with torch.inference_mode():
+        with torch.no_grad():
             _, value_after_rollout = policy(fast_model, observation)
         advantages, returns = compute_advantages(buffer, value_after_rollout, starts_new_game,
                                                  cfg.gamma, cfg.gae_lambda)
@@ -114,7 +114,26 @@ def compiled(model, mode):
         return model
     backend = "cudagraphs" if mode == "cudagraphs" else "inductor"
     print(f"compiling the model with torch.compile (backend {backend}); the first update is slower")
-    return torch.compile(model, backend=backend)
+    return CompiledModel(model, torch.compile(model, backend=backend, dynamic=False))
+
+
+class CompiledModel:
+    """Calls the compiled model; everything else (parameters, saving) is the
+    original model's. dynamic=False above: one compiled version per batch size
+    (games per step, minibatch size) instead of shapes that vary at run time,
+    which CUDA graphs can't replay. The outputs are copied, because a CUDA
+    graph reuses its output memory on the next call."""
+
+    def __init__(self, model, compiled_model):
+        self.model, self.compiled_model = model, compiled_model
+
+    def __call__(self, observation):
+        torch.compiler.cudagraph_mark_step_begin()     # a new call: earlier outputs may be reused
+        action_scores, value = self.compiled_model(observation)
+        return action_scores.clone(), value.clone()
+
+    def parameters(self):
+        return self.model.parameters()
 
 
 if __name__ == "__main__":

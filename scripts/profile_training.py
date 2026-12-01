@@ -80,7 +80,7 @@ def profile(cfg, iterations):
 
     for _ in range(iterations):
         for step in range(cfg.num_steps):
-            with stopwatch("network"), torch.inference_mode():
+            with stopwatch("network"), torch.no_grad():
                 distribution, value = policy(fast_model, observation)
                 action = distribution.sample()
                 log_prob = distribution.log_prob(action)
@@ -95,7 +95,7 @@ def profile(cfg, iterations):
             starts_new_game = torch.tensor(dones, dtype=torch.float32, device=device)
 
         with stopwatch("update"):
-            with torch.inference_mode():
+            with torch.no_grad():
                 _, value_after_rollout = policy(fast_model, observation)
             advantages, returns = compute_advantages(buffer, value_after_rollout, starts_new_game,
                                                      cfg.gamma, cfg.gae_lambda)
