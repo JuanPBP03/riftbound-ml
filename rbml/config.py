@@ -51,11 +51,6 @@ class Config:
     # Only without workers: games stepped in parallel threads (1 = one after
     # another). Helps only when the opponent is slow (ISMCTS/MCTS).
     num_threads: int = 1
-    # Faster network calls with torch.compile: "none", "default" (needs a
-    # GPU with compute capability 7.0+, i.e. not a GTX 10xx, or the CPU), or
-    # "cudagraphs". Changes speed only, never results; first update is slower
-    # (compiling). If it fails on your machine, use "none".
-    compile_model: str = "none"
 
     # PPO
     learning_rate: float = 2.5e-4

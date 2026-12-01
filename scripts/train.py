@@ -40,7 +40,6 @@ def train(cfg: Config):
         model.load_state_dict(torch.load(cfg.init_model, map_location=device))
         print(f"continuing from {cfg.init_model}")
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.learning_rate, eps=1e-5)
-    fast_model = compiled(model, cfg.compile_model)   # same weights; used for every forward pass
 
     observation = to_device(games.reset(), device)
     example_observation = {part: batch[0] for part, batch in observation.items()}
@@ -57,7 +56,7 @@ def train(cfg: Config):
         finished_games = []
         for step in range(cfg.num_steps):
             with torch.no_grad():
-                distribution, value = policy(fast_model, observation)
+                distribution, value = policy(model, observation)
                 action = distribution.sample()
                 log_prob = distribution.log_prob(action)
 
@@ -74,10 +73,10 @@ def train(cfg: Config):
 
         # 2. Score each action, 3. Learn from them
         with torch.no_grad():
-            _, value_after_rollout = policy(fast_model, observation)
+            _, value_after_rollout = policy(model, observation)
         advantages, returns = compute_advantages(buffer, value_after_rollout, starts_new_game,
                                                  cfg.gamma, cfg.gae_lambda)
-        losses, diagnostics = ppo_update(fast_model, optimizer, buffer, advantages, returns, cfg)
+        losses, diagnostics = ppo_update(model, optimizer, buffer, advantages, returns, cfg)
 
         # Log and save
         for loss_name, loss_value in losses.items():
@@ -106,34 +105,6 @@ def train(cfg: Config):
 def to_device(observation, device):
     """Dict of numpy arrays (one row per game) → dict of tensors on `device`."""
     return {part: torch.as_tensor(array).to(device, non_blocking=True) for part, array in observation.items()}
-
-
-def compiled(model, mode):
-    """The model wrapped by torch.compile (same parameters), or the model itself."""
-    if mode == "none":
-        return model
-    backend = "cudagraphs" if mode == "cudagraphs" else "inductor"
-    print(f"compiling the model with torch.compile (backend {backend}); the first update is slower")
-    return CompiledModel(model, torch.compile(model, backend=backend, dynamic=False))
-
-
-class CompiledModel:
-    """Calls the compiled model; everything else (parameters, saving) is the
-    original model's. dynamic=False above: one compiled version per batch size
-    (games per step, minibatch size) instead of shapes that vary at run time,
-    which CUDA graphs can't replay. The outputs are copied, because a CUDA
-    graph reuses its output memory on the next call."""
-
-    def __init__(self, model, compiled_model):
-        self.model, self.compiled_model = model, compiled_model
-
-    def __call__(self, observation):
-        torch.compiler.cudagraph_mark_step_begin()     # a new call: earlier outputs may be reused
-        action_scores, value = self.compiled_model(observation)
-        return action_scores.clone(), value.clone()
-
-    def parameters(self):
-        return self.model.parameters()
 
 
 if __name__ == "__main__":

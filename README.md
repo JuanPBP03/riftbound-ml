@@ -76,7 +76,6 @@ Key settings:
 | `num_envs`, `num_steps`, `num_threads` | games played at once, steps per game per update, threads (use ~CPU cores for ISMCTS) |
 | `device` | `auto`, `cpu` or `cuda` (the token model trains ~3× faster on a GPU) |
 | `num_workers` | worker processes that play the games, so all cores are used (try the number of logical cores; 0 = everything in one process) |
-| `compile_model` | `none` / `default` / `cudagraphs`: faster network calls with `torch.compile` (speed only; check with `profile_training.py`) |
 
 ## Other tools
 

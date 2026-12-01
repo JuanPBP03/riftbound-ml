@@ -30,7 +30,7 @@ from rbml.model import make_model
 from rbml.ppo import compute_advantages, policy, ppo_update
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from train import compiled, to_device                                    # noqa: E402
+from train import to_device                                    # noqa: E402
 
 
 class Stopwatch:
@@ -71,7 +71,6 @@ def profile(cfg, iterations):
     games = make_games(cfg)
     model = make_model(cfg).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.learning_rate, eps=1e-5)
-    fast_model = compiled(model, cfg.compile_model)
     observation = to_device(games.reset(), device)
     buffer = RolloutBuffer(cfg.num_steps, cfg.num_envs,
                            {part: batch[0] for part, batch in observation.items()}, device)
@@ -81,7 +80,7 @@ def profile(cfg, iterations):
     for _ in range(iterations):
         for step in range(cfg.num_steps):
             with stopwatch("network"), torch.no_grad():
-                distribution, value = policy(fast_model, observation)
+                distribution, value = policy(model, observation)
                 action = distribution.sample()
                 log_prob = distribution.log_prob(action)
                 actions_on_cpu = action.cpu().tolist()
@@ -96,10 +95,10 @@ def profile(cfg, iterations):
 
         with stopwatch("update"):
             with torch.no_grad():
-                _, value_after_rollout = policy(fast_model, observation)
+                _, value_after_rollout = policy(model, observation)
             advantages, returns = compute_advantages(buffer, value_after_rollout, starts_new_game,
                                                      cfg.gamma, cfg.gae_lambda)
-            ppo_update(fast_model, optimizer, buffer, advantages, returns, cfg)
+            ppo_update(model, optimizer, buffer, advantages, returns, cfg)
             if device.type == "cuda":
                 torch.cuda.synchronize()
 
