@@ -62,6 +62,11 @@ class Config:
     # Tokens only: each action also looks over the encoded board with its own
     # attention (cross-attention), on top of the global summary. False = ablation.
     cross_attention: bool = True
+    # How the token model represents a card (rbml/model_tokens.CardEmbedding):
+    # "id" = a learned vector per card id; "attributes" = computed from the
+    # card's definition (type, domains, costs, might, keywords, effect terms
+    # like [Stun]; rbml/cards.py), so similar cards start out similar.
+    card_embedding: str = "id"
     # Which GPU kernel computes attention (a speed setting; results match to
     # rounding). "auto" = PyTorch's choice, which on older GPUs (e.g. a GTX
     # 10-series) is a memory-efficient kernel that is slow there, backward

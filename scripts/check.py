@@ -91,10 +91,11 @@ def check_trimming(model, observation):
     assert torch.allclose(trimmed_value, full_value, atol=1e-5), "trimming changed the value"
 
 
-def check_training(representation):
+def check_training(representation, card_embedding="id"):
     from train import train
     cfg = Config(representation=representation, num_envs=2, num_steps=64, total_steps=256,
-                 num_minibatches=2, run_dir=tempfile.mkdtemp(), save_every=1, init_model="")
+                 num_minibatches=2, run_dir=tempfile.mkdtemp(), save_every=1, init_model="",
+                 card_embedding=card_embedding)
     train(cfg)
 
 
@@ -119,4 +120,7 @@ if __name__ == "__main__":
                     run_check("model follows the contract", lambda: check_model(representation)),
                     run_check("tiny training run", lambda: check_training(representation)),
                     run_check("tiny self-play curriculum", lambda: check_self_play(representation))]
+        if representation == "tokens":
+            results.append(run_check("tiny training run, attribute card embeddings",
+                                     lambda: check_training("tokens", card_embedding="attributes")))
     print("ALL OK" if all(results) else "SOMETHING FAILED (see above)")

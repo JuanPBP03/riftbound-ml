@@ -27,7 +27,8 @@ def make_model(cfg):
         return FlatMLP(value_sees_choice=cfg.value_sees_choice)
     if cfg.representation == "tokens":
         from rbml.model_tokens import TokenAttention
-        return TokenAttention(cross_attention=cfg.cross_attention, value_sees_choice=cfg.value_sees_choice)
+        return TokenAttention(cross_attention=cfg.cross_attention, value_sees_choice=cfg.value_sees_choice,
+                              card_embedding=cfg.card_embedding, alpharune_dir=cfg.alpharune_dir)
     raise ValueError(f"unknown representation {cfg.representation!r}")
 
 

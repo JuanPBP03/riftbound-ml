@@ -77,6 +77,7 @@ Key settings:
 | Setting | Meaning |
 |---|---|
 | `representation` | `flat` (MLP on alpharune's feature vector) or `tokens` (attention model) |
+| `card_embedding` | tokens model: `id` (a learned vector per card) or `attributes` (computed from each card's type, domains, costs, might, keywords and effect terms like `[Stun]`; see `rbml/cards.py`) |
 | `attention_kernel` | `auto` or `math`: which GPU kernel computes attention (speed only; `math` can be much faster on older GPUs, compare with `profile_training.py`) |
 | `value_sees_choice` | `true`: the value head also sees the options being chosen between, so a spell's target pick is judged against the value of having chosen that spell (default `false`; `--init_model` from a model without it works, its value starts out unchanged) |
 | `learner_decks`, `opponent_decks` | deck pools, e.g. `"fiora"`, `"all,-zed"`, or paths to your own deck files |
@@ -134,6 +135,7 @@ rbml/                    the library (imported as `rbml`)
   config.py              all settings
   env.py                 one game from the learner's side (opponent, decks, rewards)
   curriculum.py          the opponent schedule and the snapshot pool (self-play)
+  cards.py               each card's attributes from alpharune's card files (card_embedding=attributes)
   choices.py             splits each decision into steps: which action, then its targets
   observation*.py        game state → model input (flat vector or tokens)
   model*.py              the two models: FlatMLP and TokenAttention

@@ -12,7 +12,8 @@ The forward pass, in four steps (one method each):
                      (with value_sees_choice: + the average of the options' summaries)
 
 Building blocks:
-  CardEmbedding  card id → 32 numbers   (the ID variant; swap for text later)
+  CardEmbedding  card id → 32 numbers   (config.card_embedding: a learned row per
+                 card, or computed from the card's attributes; text later)
   TokenInput     one token type's row → 64 numbers
 """
 import torch
@@ -30,19 +31,42 @@ TOKEN_UNIT_ID = layout.CARD_VOCAB + 1    # card-table row for token units (they 
 
 
 class CardEmbedding(nn.Module):
-    """Card id → vector, by looking up a row in a table.
-    Row 0 = no card / unknown, rows 1..2048 = cards, row 2049 = token unit.
+    """Card id → vector. Row 0 = no card / unknown, rows 1..2048 = cards,
+    row 2049 = token unit. Two variants (config.card_embedding):
 
-    TODO(custom): this is the ID variant – a learned table. For the text
-    variant, fill the table from the card-text embeddings and freeze it
-    (optionally with a learned projection on top)."""
+      "id"          a learned table: one free row per card. A card's row only
+                    learns from games where that card shows up, and says
+                    nothing about cards the model hasn't seen.
+      "attributes"  computed from what the card's definition says (rbml/cards.py:
+                    type, domains, costs, might, keywords, effect terms like
+                    [Stun], "+N might") by a small network shared by all cards.
+                    Cards with similar attributes start out similar, and what
+                    the model learns about one carries over to the others.
 
-    def __init__(self):
+    TODO(custom): the text variant – the same idea with an embedding of each
+    card's rules text from a language model in place of the attribute table
+    (frozen, with a learned projection on top)."""
+
+    def __init__(self, kind="id", alpharune_dir=None):
         super().__init__()
-        self.table = nn.Embedding(layout.CARD_VOCAB + 2, CARD_EMBEDDING_SIZE)
+        self.kind = kind
+        if kind == "id":
+            self.table = nn.Embedding(layout.CARD_VOCAB + 2, CARD_EMBEDDING_SIZE)
+        elif kind == "attributes":
+            from rbml.cards import card_feature_table
+            table, self.feature_names = card_feature_table(alpharune_dir)
+            # Saved with the model, so a checkpoint always plays with the table it learned on.
+            self.register_buffer("features", torch.as_tensor(table))
+            self.encoder = nn.Sequential(nn.Linear(table.shape[1], 64), nn.ReLU(),
+                                         nn.Linear(64, CARD_EMBEDDING_SIZE))
+        else:
+            raise ValueError(f"card_embedding {kind!r}: use 'id' or 'attributes'")
 
     def forward(self, card_ids):
-        return self.table(card_ids.long())
+        if self.kind == "id":
+            return self.table(card_ids.long())
+        # Every card's embedding at once (2050 rows: cheap), then look ids up in it.
+        return nn.functional.embedding(card_ids.long(), self.encoder(self.features))
 
 
 class TokenInput(nn.Module):
@@ -73,12 +97,12 @@ class TokenInput(nn.Module):
 
 
 class TokenAttention(nn.Module):
-    def __init__(self, cross_attention=True, value_sees_choice=False):
+    def __init__(self, cross_attention=True, value_sees_choice=False, card_embedding="id", alpharune_dir=None):
         super().__init__()
         self.use_cross_attention = cross_attention
         self.value_sees_choice = value_sees_choice
         # Shared by every token type, the legends and the actions:
-        self.card_embedding = CardEmbedding()
+        self.card_embedding = CardEmbedding(card_embedding, alpharune_dir)
 
         # Step 1: one input layer per token type, plus one for the global token
         self.token_inputs = nn.ModuleDict({
