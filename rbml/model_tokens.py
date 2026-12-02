@@ -59,14 +59,27 @@ class CardEmbedding(nn.Module):
             self.register_buffer("features", torch.as_tensor(table))
             self.encoder = nn.Sequential(nn.Linear(table.shape[1], 64), nn.ReLU(),
                                          nn.Linear(64, CARD_EMBEDDING_SIZE))
+            self.cached_table, self.cache_key = None, None
         else:
             raise ValueError(f"card_embedding {kind!r}: use 'id' or 'attributes'")
 
     def forward(self, card_ids):
         if self.kind == "id":
             return self.table(card_ids.long())
-        # Every card's embedding at once (2050 rows: cheap), then look ids up in it.
-        return nn.functional.embedding(card_ids.long(), self.encoder(self.features))
+        return nn.functional.embedding(card_ids.long(), self.embedding_table())
+
+    def embedding_table(self):
+        """Every card's embedding at once (2050 rows). Cheap next to a training
+        batch, but most of the work in a one-game forward pass (a snapshot
+        opponent's move, an audit), so without gradients it's kept until the
+        weights change: an optimizer step or a load bumps each parameter's
+        version counter, and moving the model changes where its data lives."""
+        if torch.is_grad_enabled():
+            return self.encoder(self.features)              # training: gradients must flow
+        key = tuple((p.data_ptr(), p._version) for p in self.encoder.parameters()) + (self.features.data_ptr(),)
+        if key != self.cache_key:
+            self.cached_table, self.cache_key = self.encoder(self.features), key
+        return self.cached_table
 
 
 class TokenInput(nn.Module):

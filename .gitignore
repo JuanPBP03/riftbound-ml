@@ -21,3 +21,4 @@ venv/
 .envrc
 overnight.log
 *.diff
+logs/
