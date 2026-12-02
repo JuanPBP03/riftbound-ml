@@ -1,11 +1,14 @@
 """Whose units does the model aim its effects at?
 
-Plays a checkpoint against a built-in agent and looks at every choice where the
-model picked a unit on the board while it could have picked either one of its
-own units or one of the opponent's (First Mate's "ready another unit", a buff,
-a damage spell, ...). For each effect it prints how often the model chose its
-own unit and how often the opponent's, and whether the picked unit was
-exhausted (readying a unit that is already ready does nothing).
+Plays a checkpoint against a built-in agent and looks at every card effect the
+model aimed at a unit on the board (First Mate's "ready another unit", a buff,
+a stun, ...). For each effect it prints how often the target was its own unit
+or the opponent's. Casting the card is part of the decision (the model picks
+the card knowing what it can target), so every cast counts, including ones
+where only its own units could be targeted: "own, no enemy option" shows how
+many of those there were (e.g. a stun cast with no enemy unit to stun).
+"own when both" is the share of own targets among casts where it could have
+picked either: the target choice on its own (this was the whole table before).
 
     python scripts/audit_targets.py runs/<run>/model_655360.pt --opponent scripted --games 200
     python scripts/audit_targets.py runs/<run>/model_655360.pt --greedy --csv targets.csv
@@ -227,7 +230,7 @@ def main():
                              initializer=init_worker, initargs=(args.checkpoint, args.greedy)) as executor:
         results = list(executor.map(play_game, tasks, chunksize=2))
     all_records = [record for game_records, _, _ in results for record in game_records]
-    records = [record for record in all_records if record["had_choice"]]     # first table, as before
+    records = [record for record in all_records if record["effect"] > 0]     # 0 = no card (e.g. moving a unit)
     wins = sum(won for _, won, _ in results)
     combats = [result for _, _, game_combats in results for result in game_combats]
 
@@ -238,16 +241,26 @@ def main():
 
     print(f"{args.games} games in {time.time() - start:.0f} s vs {args.opponent}, model won {wins}"
           f"{'  (greedy)' if args.greedy else ''}")
-    print(f"{len(records)} choices between its own units and the opponent's\n")
-    print(f"  {'effect':<28} {'times':>5}  {'own':>5}  {'opp.':>5}  {'opp. & exhausted':>16}   card text")
+    print(f"{len(records)} card effects aimed at a unit on the board"
+          f" ({sum(r['had_choice'] for r in records)} with both its own and enemy units to pick from)\n")
+    print(f"  {'effect':<24} {'casts':>5}  {'own':>5}  {'opp.':>5}  {'own, no enemy option':>20}"
+          f"  {'own when both':>13}  {'opp. & exhausted':>16}   card text")
     for effect, rows in sorted(by_effect.items(), key=lambda item: -len(item[1])):
         name, text = cards.get(effect, (f"card {effect}", ""))
         own = sum(r["picked_own"] for r in rows)
+        forced_own = sum(r["picked_own"] and r["opponent_options"] == 0 for r in rows)
+        both = [r for r in rows if r["had_choice"]]
+        own_when_both = f"{sum(r['picked_own'] for r in both) / len(both):.0%} ({len(both)})" if both else "-"
         opponent_exhausted = sum((not r["picked_own"]) and r["picked_exhausted"] for r in rows)
-        print(f"  {name[:28]:<28} {len(rows):>5}  {own / len(rows):>5.0%}  {1 - own / len(rows):>5.0%}"
-              f"  {opponent_exhausted / len(rows):>16.0%}   {text[:90]}")
-    print("\n  own / opp.: share of these choices that picked its own unit / the opponent's."
-          "\n  opp. & exhausted: picked an opponent's unit that was exhausted"
+        print(f"  {name[:24]:<24} {len(rows):>5}  {own / len(rows):>5.0%}  {1 - own / len(rows):>5.0%}"
+              f"  {forced_own / len(rows):>20.0%}  {own_when_both:>13}  {opponent_exhausted / len(rows):>16.0%}"
+              f"   {text[:80]}")
+    print("\n  own / opp.: share of all casts aimed at its own unit / the opponent's."
+          "\n  own, no enemy option: share of all casts aimed at its own unit because no enemy unit"
+          "\n    could be targeted (casting the card then was the choice)."
+          "\n  own when both: of the casts where it could pick either, the share aimed at its own unit"
+          " (and how many such casts)."
+          "\n  opp. & exhausted: share of all casts aimed at an exhausted enemy unit"
           " (for a \"ready\" effect, a real gift to the opponent).")
 
     # Timing: of the effects aimed at its own units, how many went on a unit that fought that turn.
