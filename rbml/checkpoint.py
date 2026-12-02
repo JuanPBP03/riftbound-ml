@@ -21,6 +21,9 @@ def load_model(checkpoint_path):
         saved = json.load(file)
     known = {field.name for field in dataclasses.fields(Config)}
     cfg = Config(**{name: value for name, value in saved.items() if name in known})
+    if not os.path.isdir(cfg.alpharune_dir):
+        # Trained on another machine (e.g. your PC's path, read on Colab): use this one's alpharune.
+        cfg = dataclasses.replace(cfg, alpharune_dir=Config().alpharune_dir)
     model = make_model(cfg)
     weights = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
     model.load_state_dict(weights["model"] if "model" in weights else weights)

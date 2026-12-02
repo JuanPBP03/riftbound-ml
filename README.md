@@ -77,11 +77,12 @@ Key settings:
 | Setting | Meaning |
 |---|---|
 | `representation` | `flat` (MLP on alpharune's feature vector) or `tokens` (attention model) |
+| `reward_file` | extra rewards on top of the game result: a TOML file with `[bonus]` terms (change the goal: teachers) and/or `[potential]` terms (shaping that keeps the goal); see `rbml/rewards.py` and `teachers/` |
 | `card_embedding` | tokens model: `id` (a learned vector per card) or `attributes` (computed from each card's type, domains, costs, might, keywords and effect terms like `[Stun]`; see `rbml/cards.py`) |
 | `attention_kernel` | `auto` or `math`: which GPU kernel computes attention (speed only; `math` can be much faster on older GPUs, compare with `profile_training.py`) |
 | `value_sees_choice` | `true`: the value head also sees the options being chosen between, so a spell's target pick is judged against the value of having chosen that spell (default `false`; `--init_model` from a model without it works, its value starts out unchanged) |
 | `learner_decks`, `opponent_decks` | deck pools, e.g. `"fiora"`, `"all,-zed"`, or paths to your own deck files |
-| `opponent` | `random`, `scripted`, `mcts:sims=N`, `ismcts:sims=N`, `snapshot`, `snapshot:latest`, `self`, or a mix like `"3*scripted+mcts:sims=100"` (each game draws one) |
+| `opponent` | `random`, `scripted`, `mcts:sims=N`, `ismcts:sims=N`, `snapshot`, `snapshot:latest`, `self`, `model:<checkpoint>`, or a mix like `"3*scripted+mcts:sims=100"` (each game draws one) |
 | `curriculum` | opponents that change during training, e.g. `"0: random; 15%: 3*scripted+snapshot; 50%: scripted+2*snapshot:latest+2*snapshot"` (replaces `opponent`) |
 | `snapshot_every`, `snapshot_pool` | self-play: updates between frozen copies of the learner, and how many recent copies `snapshot` draws from |
 | `snapshot_decks` | decks a snapshot opponent plays (default: `learner_decks`, so self-play is mirror matches) |
@@ -90,6 +91,18 @@ Key settings:
 | `num_workers` | worker processes that play the games, so all cores are used (try the number of logical cores; 0 = everything in one process) |
 
 ### Curriculum and self-play
+
+`model:<checkpoint>` is any saved model as a fixed opponent: a teacher, or a strong
+earlier run. It plays with its own settings (its run's `config.json`), so an ID model
+can face an attributes learner, and like snapshots it plays the learner's decks.
+
+**Teachers.** A reward file (`--reward_file`) adds rewards on top of the game result.
+`[bonus]` terms change what the agent optimizes, which is the point of a teacher: e.g.
+`teachers/combat.toml` rewards winning combats. Train one from a good model, then put
+it in the learner's opponent mix with `model:`. `[potential]` terms (e.g.
+`teachers/point_shaping.toml`) are shaping that leaves the goal unchanged. Each run
+copies its reward file into its folder, prints whether its objective changed, and logs
+every term per game under `rewards/` in TensorBoard.
 
 `self` is self-play on both seats: the network being trained plays both sides of a mirror
 match (on `snapshot_decks`), and every decision of both seats is trained on, so each game

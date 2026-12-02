@@ -1,0 +1,6 @@
+# Combat teacher: rewarded for winning combats, on top of the game result.
+# The [bonus] terms change what it optimizes (on purpose: a specialist).
+# Train it from a good model, then use it as an opponent: --opponent "...+model:<its checkpoint>"
+[bonus]
+combat_won = 0.3
+combat_lost = -0.3

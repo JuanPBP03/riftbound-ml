@@ -52,6 +52,11 @@ class Config:
     snapshot_every: int = 10
     snapshot_pool: int = 10
     max_decisions: int = 3000       # games longer than this end as a draw
+    # Extra rewards on top of the game result: a TOML file with [bonus] terms
+    # (change what the agent optimizes, e.g. a combat teacher) and/or
+    # [potential] terms (shaping that keeps the goal). "" = game result only.
+    # The run keeps a copy in its folder. See rbml/rewards.py and teachers/.
+    reward_file: str = ""
     # Play the learner's moves that have only one legal action (≈38% of them,
     # mostly passing priority) automatically, without asking the network.
     skip_forced_moves: bool = True

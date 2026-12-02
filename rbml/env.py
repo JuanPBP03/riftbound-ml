@@ -30,6 +30,7 @@ from rbml.choices import ChoiceSteps
 from rbml.model import make_model
 from rbml.observation import build_observation
 from rbml.ppo import policy
+from rbml.rewards import RewardSpec, RewardTracker
 
 
 def compute_reward(done, outcome):
@@ -94,7 +95,7 @@ def step_games(envs, actions, pool=None):
     return observations, rewards, dones, continues, [game for game in finished if game is not None]
 
 
-OPPONENT_KINDS = ("random", "random-player", "scripted", "mcts", "ismcts", "snapshot", "self")
+OPPONENT_KINDS = ("random", "random-player", "scripted", "mcts", "ismcts", "snapshot", "self", "model")
 SNAPSHOT_OPPONENTS = ("snapshot", "snapshot:latest")     # frozen copies of the learner (curriculum.py)
 
 
@@ -114,6 +115,12 @@ def opponent_pool(spec):
             raise ValueError(f"unknown opponent {agent!r}; use 'snapshot' or 'snapshot:latest'")
         if agent.startswith("self") and agent != "self":
             raise ValueError(f"unknown opponent {agent!r}; 'self' takes no options")
+        if agent.startswith("model:"):
+            path = agent[len("model:"):]
+            if not os.path.isfile(path):
+                raise ValueError(f"opponent {agent!r}: no checkpoint file at {path}")
+            if not os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(path)), "config.json")):
+                raise ValueError(f"opponent {agent!r}: its run's config.json must be next to it")
         agents.append(agent)
         weights.append(int(weight))
     if not agents:
@@ -161,6 +168,26 @@ class SnapshotModels:
 SNAPSHOT_MODELS = SnapshotModels()
 
 
+class FixedModels:
+    """Opponents "model:<path>": any saved checkpoint, with its own settings (its
+    run's config.json), loaded once per process and shared by every game."""
+
+    def __init__(self):
+        self.models = {}
+        self.lock = threading.Lock()
+
+    def get(self, path):
+        """-> (its Config, its model)."""
+        with self.lock:
+            if path not in self.models:
+                from rbml.checkpoint import load_model       # here: checkpoint.py imports model.py, which env users import
+                self.models[path] = load_model(path)
+            return self.models[path]
+
+
+FIXED_MODELS = FixedModels()
+
+
 class RiftboundEnv:
     def __init__(self, cfg, seed):
         self.game = riftbound_py.Env()
@@ -176,7 +203,11 @@ class RiftboundEnv:
         self.snapshot_random = torch.Generator().manual_seed(seed * 7919 + 2)
         self.opponent = self.opponents[0]
         self.snapshot_paths = []         # the learner's frozen copies to draw from (set_opponents)
-        self.opponent_model = None       # this game's snapshot opponent, if it plays one
+        self.opponent_model = None       # this game's network opponent (snapshot or model:<path>), if any
+        self.opponent_representation = cfg.representation      # ... and the representation it reads
+        # Extra rewards from a reward file (rewards.py); none by default.
+        self.reward_spec = RewardSpec.load(cfg.reward_file)
+        self.rewards = RewardTracker(self.reward_spec, cfg.gamma)
         self.opponent_snapshot = ""
         self.max_decisions = cfg.max_decisions
         self.representation = cfg.representation
@@ -198,6 +229,8 @@ class RiftboundEnv:
         """Change the opponent mix (a curriculum stage) and the snapshots to draw
         from. Takes effect from the next game: the current one keeps its opponent."""
         self.opponents, self.opponent_weights = opponent_pool(opponent_spec)
+        if "self" in self.opponents and not self.reward_spec.is_empty():
+            raise ValueError("a reward file can't be used with 'self' opponents yet (rewards.py)")
         self.snapshot_paths = list(snapshot_paths)
         SNAPSHOT_MODELS.keep_only(self.snapshot_paths)
 
@@ -213,10 +246,15 @@ class RiftboundEnv:
         # decks (config.snapshot_decks); one draw either way, so the deck
         # sequence stays in step.
         self.both_seats = self.opponent == "self"
-        mirror = self.opponent in SNAPSHOT_OPPONENTS or self.both_seats
+        # Networks trained on the learner's decks play those (mirror matches).
+        mirror = self.opponent in SNAPSHOT_OPPONENTS or self.both_seats or self.opponent.startswith("model:")
         decks = self.snapshot_decks if mirror else self.opponent_decks
         self.opponent_deck = self.deck_random.choice(decks)
         self.opponent_model, self.opponent_snapshot = None, ""
+        self.opponent_representation = self.representation
+        if self.opponent.startswith("model:"):
+            opponent_cfg, self.opponent_model = FIXED_MODELS.get(self.opponent[len("model:"):])
+            self.opponent_representation = opponent_cfg.representation
         if self.opponent in SNAPSHOT_OPPONENTS:
             if not self.snapshot_paths:
                 raise RuntimeError("a snapshot opponent was drawn, but there are no snapshots yet "
@@ -233,7 +271,9 @@ class RiftboundEnv:
             player1_deck, player2_deck = self.opponent_deck, self.learner_deck
         self.game.reset(player1_deck, player2_deck, game_seed(self.seed, self.games_played))
         self.steps = None
+        self.rewards.reset(self.game, self.learner_seat)
         self._advance()                                    # the opponent may act first
+        self.rewards.at_decision = self.rewards._signals(self.game)
         observation = self._observe()
         self.learner_went_first = bool(self.game.observation(self.learner_seat)[3])   # global field 3: "I started"
         self.decisions_this_game = 0
@@ -253,6 +293,7 @@ class RiftboundEnv:
         self.decisions_this_game += 1
         try:
             self.game.step(int(engine_index))
+            self.rewards.after_engine_step(self.game)
             self._advance()
             done = self.game.done() or self.game.num_decisions() >= self.max_decisions
             # The reward goes to whoever made this last decision; in a "self"
@@ -265,6 +306,8 @@ class RiftboundEnv:
             done, mover_outcome, end_reason = True, 0.0, "engine_error"
 
         reward = compute_reward(done, mover_outcome)
+        if end_reason != "engine_error":
+            reward += self.rewards.decision_reward(self.game, done)      # reward file terms, if any
         if done:
             outcome = self._outcome(self.learner_seat) if end_reason != "engine_error" else 0.0
             self.last_game = {"outcome": outcome, "length": self.decisions_this_game,
@@ -273,6 +316,7 @@ class RiftboundEnv:
                               "opponent_deck": deck_name(self.opponent_deck),
                               "opponent": self.opponent,
                               "opponent_snapshot": self.opponent_snapshot,
+                              "reward_terms": dict(self.rewards.totals),
                               "end_reason": end_reason or "max_decisions"}
             return None, reward, True
         return self._observe(), reward, False
@@ -299,6 +343,7 @@ class RiftboundEnv:
                 game.step(0)                               # the only legal action
             else:
                 return                                     # a real choice: back to the learner
+            self.rewards.after_engine_step(game)
 
     def _snapshot_move(self):
         """The snapshot opponent's move: it sees only its own side and picks in
@@ -309,7 +354,7 @@ class RiftboundEnv:
         seat = 1 - self.learner_seat
         steps = ChoiceSteps(*game.legal_action_rows())
         while True:
-            observation = build_observation(game, seat, self.representation, steps)
+            observation = build_observation(game, seat, self.opponent_representation, steps)
             batch = {part: torch.as_tensor(np.asarray(array)[None]) for part, array in observation.items()}
             with torch.no_grad():
                 distribution, _ = policy(self.opponent_model, batch)

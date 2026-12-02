@@ -1,0 +1,5 @@
+# Shaping only: feedback when points change hands, without changing the goal.
+# [potential] terms reward γ·Φ(next) − Φ(now) and Φ is 0 at the end of the game,
+# so the best policy is still "win" (Ng et al., 1999). Safe for main-agent runs.
+[potential]
+point_difference = 0.1

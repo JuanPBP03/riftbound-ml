@@ -7,6 +7,7 @@
 import dataclasses
 import json
 import os
+import shutil
 import time
 
 import numpy as np
@@ -15,9 +16,11 @@ import torch
 from rbml.buffer import RolloutBuffer
 from rbml.config import Config, config_from_command_line
 from rbml.curriculum import SnapshotPool, schedule, stage_at, uses_snapshots
+from rbml.env import opponent_pool
 from rbml.games import make_games
 from rbml.model import make_model
 from rbml.ppo import compute_advantages, policy, ppo_update
+from rbml.rewards import RewardSpec
 
 
 def widen_value_head(weights, model):
@@ -53,6 +56,11 @@ def train(cfg: Config):
     else:
         run_dir = os.path.join(cfg.run_dir, f"{cfg.run_name or 'run'}_{time.strftime('%Y-%m-%d_%H%M%S')}")
         os.makedirs(run_dir, exist_ok=True)
+        if cfg.reward_file:
+            # The run's own copy: it records what this run optimized, and resuming uses it.
+            copy = os.path.join(run_dir, "reward.toml")
+            shutil.copyfile(cfg.reward_file, copy)
+            cfg = dataclasses.replace(cfg, reward_file=copy)
         with open(os.path.join(run_dir, "config.json"), "w") as config_file:
             json.dump(dataclasses.asdict(cfg), config_file, indent=2)
     # Imported here, not at the top: worker processes re-import this file when
@@ -61,6 +69,11 @@ def train(cfg: Config):
     from torch.utils.tensorboard import SummaryWriter
     # purge_step: on resume, drop anything logged after the checkpoint (it is replayed)
     writer = SummaryWriter(run_dir, purge_step=checkpoint["total_decisions"] + 1 if checkpoint else None)
+
+    reward_spec = RewardSpec.load(cfg.reward_file)
+    print(reward_spec.describe())
+    if not reward_spec.is_empty() and any("self" in opponent_pool(spec)[0] for _, spec in schedule(cfg)):
+        raise ValueError("a reward file can't be used with 'self' opponents yet (rbml/rewards.py)")
 
     games = make_games(cfg)            # before anything touches the GPU (worker processes)
     model = make_model(cfg).to(device)
@@ -163,6 +176,10 @@ def train(cfg: Config):
         else:
             win_rate = float("nan")
         writer.add_scalar("games/engine_errors", games.engine_errors(), total_decisions)
+        for term in [*reward_spec.bonus, *reward_spec.potential]:          # reward file terms, per game
+            totals = [game["reward_terms"].get(term, 0.0) for game in finished_games]
+            if totals:
+                writer.add_scalar(f"rewards/{term}", np.mean(totals), total_decisions)
         if len(stages) > 1:
             writer.add_scalar("curriculum/stage", stage + 1, total_decisions)
         decisions_per_second = (total_decisions - decisions_at_start) / (time.time() - start_time)
