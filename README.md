@@ -81,7 +81,7 @@ Key settings:
 | `attention_kernel` | `auto` or `math`: which GPU kernel computes attention (speed only; `math` can be much faster on older GPUs, compare with `profile_training.py`) |
 | `value_sees_choice` | `true`: the value head also sees the options being chosen between, so a spell's target pick is judged against the value of having chosen that spell (default `false`; `--init_model` from a model without it works, its value starts out unchanged) |
 | `learner_decks`, `opponent_decks` | deck pools, e.g. `"fiora"`, `"all,-zed"`, or paths to your own deck files |
-| `opponent` | `random`, `scripted`, `mcts:sims=N`, `ismcts:sims=N`, `snapshot`, `snapshot:latest`, or a mix like `"3*scripted+mcts:sims=100"` (each game draws one) |
+| `opponent` | `random`, `scripted`, `mcts:sims=N`, `ismcts:sims=N`, `snapshot`, `snapshot:latest`, `self`, or a mix like `"3*scripted+mcts:sims=100"` (each game draws one) |
 | `curriculum` | opponents that change during training, e.g. `"0: random; 15%: 3*scripted+snapshot; 50%: scripted+2*snapshot:latest+2*snapshot"` (replaces `opponent`) |
 | `snapshot_every`, `snapshot_pool` | self-play: updates between frozen copies of the learner, and how many recent copies `snapshot` draws from |
 | `snapshot_decks` | decks a snapshot opponent plays (default: `learner_decks`, so self-play is mirror matches) |
@@ -90,6 +90,18 @@ Key settings:
 | `num_workers` | worker processes that play the games, so all cores are used (try the number of logical cores; 0 = everything in one process) |
 
 ### Curriculum and self-play
+
+`self` is self-play on both seats: the network being trained plays both sides of a mirror
+match (on `snapshot_decks`), and every decision of both seats is trained on, so each game
+gives twice the data, and both sides' moves are batched on the GPU with the rest. Each
+seat's advantages are computed from that seat's own decisions; the final result goes to
+the last mover and its opposite to the other seat (`compute_advantages` in `ppo.py`,
+checked by `tests/test_advantages.py`). On its own, pure self-play can cycle between
+strategies that beat each other, so mix in frozen snapshots and built-in agents, e.g.
+`--opponent "2*self+snapshot+scripted"`. TensorBoard's `games/win_rate` leaves `self`
+games out (they're ~0.5 by design); `games/win_rate_vs/self` shows them. Note that
+decision counts then include both seats' decisions: a run reaches its `total_steps`
+in fewer games than with other opponents.
 
 `snapshot` is an opponent like the built-in ones: a frozen copy of the learner. Every
 `snapshot_every` updates the current network is saved to `runs/<run>/snapshots/`, and

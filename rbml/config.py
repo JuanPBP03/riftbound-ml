@@ -35,7 +35,8 @@ class Config:
     #   "scripted"                        always scripted
     #   "scripted+mcts:sims=100"          half the games each
     #   "3*scripted+mcts:sims=100"        3 in 4 scripted, 1 in 4 MCTS
-    #   "4*snapshot:latest+snapshot"      self-play (see snapshot_every below)
+    #   "4*snapshot:latest+snapshot"      self-play against frozen copies (see snapshot_every below)
+    #   "2*self+snapshot+scripted"        "self": the learner plays both seats, and learns from both
     # (Quote it on the command line: --opponent "3*scripted+mcts:sims=100".)
     opponent: str = "random"
     # A curriculum: opponents that change as training goes on (replaces

@@ -112,6 +112,15 @@ def check_self_play(representation):
     assert len(saved) == 5, f"expected 5 snapshots (the untrained one + 1 per update), found {len(saved)}"
 
 
+def check_both_seats(representation):
+    """The learner plays both seats in some games ("self"), mixed with scripted."""
+    from train import train
+    cfg = Config(representation=representation, num_envs=4, num_steps=64, total_steps=512,
+                 num_minibatches=2, run_dir=tempfile.mkdtemp(), save_every=1, init_model="",
+                 curriculum="0: scripted; 25%: 2*self+scripted")
+    train(cfg)
+
+
 if __name__ == "__main__":
     results = []
     for representation in REPRESENTATIONS:
@@ -119,7 +128,9 @@ if __name__ == "__main__":
         results += [run_check("environment plays a full game", lambda: check_env(representation)),
                     run_check("model follows the contract", lambda: check_model(representation)),
                     run_check("tiny training run", lambda: check_training(representation)),
-                    run_check("tiny self-play curriculum", lambda: check_self_play(representation))]
+                    run_check("tiny self-play curriculum", lambda: check_self_play(representation)),
+                    run_check("tiny curriculum with self-play on both seats",
+                              lambda: check_both_seats(representation))]
         if representation == "tokens":
             results.append(run_check("tiny training run, attribute card embeddings",
                                      lambda: check_training("tokens", card_embedding="attributes")))

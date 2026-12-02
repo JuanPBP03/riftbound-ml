@@ -29,8 +29,13 @@ class RolloutBuffer:
         # 1 if this step only picked part of an action (the next observation is
         # the same decision's next step; choices.py)
         self.continues_choice = torch.zeros(storage_shape, device=device)
+        # Whose decision each step was (0/1), and whether its game was a "self"
+        # game where the learner plays both seats (compute_advantages).
+        self.seats = torch.zeros(storage_shape, dtype=torch.long, device=device)
+        self.both_seats = torch.zeros(storage_shape, dtype=torch.bool, device=device)
 
-    def store(self, step, observation, action, log_prob, value, reward, starts_new_game, continues_choice):
+    def store(self, step, observation, action, log_prob, value, reward, starts_new_game, continues_choice,
+              seats=None, both_seats=None):
         for part in self.observations:
             self.observations[part][step] = observation[part]
         self.actions[step] = action
@@ -39,6 +44,8 @@ class RolloutBuffer:
         self.rewards[step] = reward
         self.starts_new_game[step] = starts_new_game
         self.continues_choice[step] = continues_choice
+        self.seats[step] = 0 if seats is None else seats
+        self.both_seats[step] = False if both_seats is None else both_seats
 
     def flat_observations(self):
         """Observations with the (step, game) dimensions merged into one."""

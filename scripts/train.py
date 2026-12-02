@@ -94,6 +94,7 @@ def train(cfg: Config):
         print(f"curriculum: stage {stage + 1}/{len(stages)}: {stages[stage][1]}")
 
     observation = to_device(games.reset(), device)
+    seats, both_seats = seat_tensors(games, device)                # whose decision each observation is
     example_observation = {part: batch[0] for part, batch in observation.items()}
     buffer = RolloutBuffer(cfg.num_steps, cfg.num_envs, example_observation, device)
     starts_new_game = torch.zeros(cfg.num_envs, device=device)
@@ -126,8 +127,9 @@ def train(cfg: Config):
 
             buffer.store(step, observation, action, log_prob, value,
                          torch.as_tensor(rewards, device=device), starts_new_game,
-                         torch.as_tensor(continues, dtype=torch.float32, device=device))
+                         torch.as_tensor(continues, dtype=torch.float32, device=device), seats, both_seats)
             observation = to_device(next_observation, device)
+            seats, both_seats = seat_tensors(games, device)
             starts_new_game = torch.as_tensor(dones, dtype=torch.float32, device=device)
             total_decisions += cfg.num_envs
 
@@ -135,7 +137,7 @@ def train(cfg: Config):
         with torch.no_grad():
             _, value_after_rollout = policy(model, observation)
         advantages, returns = compute_advantages(buffer, value_after_rollout, starts_new_game,
-                                                 cfg.gamma, cfg.gae_lambda)
+                                                 cfg.gamma, cfg.gae_lambda, seats, both_seats)
         losses, diagnostics = ppo_update(model, optimizer, buffer, advantages, returns, cfg)
         if self_play and update % cfg.snapshot_every == 0:
             snapshots.save(model, total_decisions)
@@ -145,8 +147,11 @@ def train(cfg: Config):
             writer.add_scalar(f"losses/{loss_name}", loss_value, total_decisions)
         for name, diagnostic_value in diagnostics.items():
             writer.add_scalar(f"diagnostics/{name}", diagnostic_value, total_decisions)
+        # "self" games are the learner against itself (~0.5 by design): the
+        # headline win rate is over the other games, when there are any.
+        rated_games = [game for game in finished_games if game["opponent"] != "self"] or finished_games
         if finished_games:
-            win_rate = np.mean([game["outcome"] == 1.0 for game in finished_games])
+            win_rate = np.mean([game["outcome"] == 1.0 for game in rated_games])
             writer.add_scalar("games/win_rate", win_rate, total_decisions)
             writer.add_scalar("games/length", np.mean([game["length"] for game in finished_games]),
                               total_decisions)
@@ -178,6 +183,14 @@ def train(cfg: Config):
 # Settings that change only speed, not results: a resumed run may use other
 # values (e.g. a different machine). Everything else comes from the checkpoint.
 SPEED_ONLY_SETTINGS = ("device", "num_workers", "num_threads")
+
+
+def seat_tensors(games, device):
+    """games.seats() as tensors: each observation's deciding seat, and whether
+    its game is a "self" game (the learner plays both seats)."""
+    seats, both_seats = games.seats()
+    return (torch.as_tensor(seats, dtype=torch.long, device=device),
+            torch.as_tensor(both_seats, dtype=torch.bool, device=device))
 
 
 def save_resume_checkpoint(run_dir, cfg, model, optimizer, update, total_decisions, snapshots=()):

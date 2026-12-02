@@ -55,29 +55,74 @@ def trim_padding(observation):
     return trimmed
 
 
-def compute_advantages(buffer, value_after_rollout, done_after_rollout, gamma, gae_lambda):
+def compute_advantages(buffer, value_after_rollout, done_after_rollout, gamma, gae_lambda,
+                       seat_after_rollout=None, both_after_rollout=None):
     """GAE: for each stored action, how much better things went than the
-    value head expected. Works backwards so a win/loss reaches earlier actions."""
-    num_steps = buffer.rewards.shape[0]
+    value head expected. Works backwards so a win/loss reaches earlier actions.
+
+    Each game's decisions are followed per seat: a decision's "next" is the
+    same seat's next decision in that game. Against other opponents only the
+    learner's seat ever appears, so that's simply the next step. In "self"
+    games (buffer.both_seats) the learner plays both seats, whose decisions
+    interleave: each seat gets its own chain, the last mover gets the result
+    (env.step's reward), and the other seat's last decision gets the opposite
+    (the game is zero-sum). If such a game is still going when the rollout
+    ends, the seat not about to move has no value estimate of its own; it uses
+    minus the mover's (exact for a correct value of a zero-sum game).
+
+    seat_after_rollout / both_after_rollout: the same for the observation
+    after the rollout (default: seat 0, not a self game)."""
+    num_steps, num_envs = buffer.rewards.shape
+    device = buffer.rewards.device
     advantages = torch.zeros_like(buffer.rewards)
     # Within one action picked in steps (card, then targets), the next
     # observation is the same moment of the game: no discounting, and the
     # credit passes to the earlier picks undiminished (γ = λ = 1 there).
     continues = buffer.continues_choice.bool()
-    running_advantage = 0.0
+    games = torch.arange(num_envs, device=device)
+    if seat_after_rollout is None:
+        seat_after_rollout = torch.zeros(num_envs, dtype=torch.long, device=device)
+    if both_after_rollout is None:
+        both_after_rollout = torch.zeros(num_envs, dtype=torch.bool, device=device)
+
+    # Per game and seat, about that seat's next decision (later in the rollout,
+    # or just after it): its value, its advantage, whether there is one in this
+    # game (1) or the game ended first (0), and a final result still owed to
+    # the seat's last decision (the other seat ended the game).
+    next_value = torch.zeros(num_envs, 2, device=device)
+    next_advantage = torch.zeros(num_envs, 2, device=device)
+    has_next = torch.zeros(num_envs, 2, device=device)
+    owed = torch.zeros(num_envs, 2, device=device)
+    # After the rollout: the mover's value, and minus it for the other seat of a self game.
+    other_seat = 1 - seat_after_rollout
+    next_value[games, seat_after_rollout] = value_after_rollout
+    next_value[games, other_seat] = torch.where(both_after_rollout, -value_after_rollout, 0.0)
+    has_next[games, seat_after_rollout] = 1.0
+    has_next[games, other_seat] = both_after_rollout.float()
+
     for step in reversed(range(num_steps)):
-        if step == num_steps - 1:
-            game_continues = 1.0 - done_after_rollout
-            next_value = value_after_rollout
-        else:
-            game_continues = 1.0 - buffer.starts_new_game[step + 1]
-            next_value = buffer.values[step + 1]
-        # One-step surprise: reward + value of what came next − value predicted now.
+        game_ended = done_after_rollout if step == num_steps - 1 else buffer.starts_new_game[step + 1]
+        # A game ended at this step: what comes after belongs to the next game.
+        keep = (1.0 - game_ended).unsqueeze(1)
+        next_value, next_advantage, has_next, owed = (next_value * keep, next_advantage * keep,
+                                                      has_next * keep, owed * keep)
+        seat, other = buffer.seats[step], 1 - buffer.seats[step]
+        # In a self game, the seat that didn't make the last decision lost what the mover won.
+        owed[games, other] = torch.where(buffer.both_seats[step] & game_ended.bool(),
+                                         -buffer.rewards[step], owed[games, other])
+
+        reward = buffer.rewards[step] + owed[games, seat]
         step_gamma = torch.where(continues[step], 1.0, gamma)
         step_lambda = torch.where(continues[step], 1.0, gae_lambda)
-        surprise = buffer.rewards[step] + step_gamma * next_value * game_continues - buffer.values[step]
-        running_advantage = surprise + step_gamma * step_lambda * game_continues * running_advantage
-        advantages[step] = running_advantage
+        # One-step surprise: reward + value of the seat's next decision − value predicted now.
+        surprise = reward + step_gamma * next_value[games, seat] * has_next[games, seat] - buffer.values[step]
+        advantage = surprise + step_gamma * step_lambda * has_next[games, seat] * next_advantage[games, seat]
+        advantages[step] = advantage
+
+        next_value[games, seat] = buffer.values[step]
+        next_advantage[games, seat] = advantage
+        has_next[games, seat] = 1.0
+        owed[games, seat] = 0.0
     returns = advantages + buffer.values
     return advantages, returns
 

@@ -4,6 +4,7 @@
     observation = games.reset()                       # dict of arrays, (num_envs, ...)
     observation, rewards, dones, continues, finished = games.step(actions)
     games.set_opponents(spec, snapshot_paths)          # from the next game on (curriculum.py)
+    seats, both_seats = games.seats()                  # whose decision each observation is (self-play)
     games.engine_errors(); games.close()
 
 Two ways to run them (config.num_workers):
@@ -72,6 +73,12 @@ class InProcessGames:
         for env in self.envs:
             env.set_opponents(opponent_spec, snapshot_paths)
 
+    def seats(self):
+        """For the current observations: the seat making each decision, and
+        whether its game is a "self" game (the learner plays both seats)."""
+        return (np.array([env.acting_seat for env in self.envs]),
+                np.array([env.both_seats for env in self.envs]))
+
     def engine_errors(self):
         return sum(env.engine_errors for env in self.envs)
 
@@ -128,7 +135,7 @@ def worker_main(cfg, env_indices, layout, names, connection):
             if command == "reset":
                 for env_index, env in zip(env_indices, envs):
                     shared.write(env_index, env.reset())
-                connection.send(("ok", None))
+                connection.send(("ok", [(env.acting_seat, env.both_seats) for env in envs]))
             elif command == "step":
                 rewards, dones, continues, finished = [], [], [], []
                 for env_index, env, action in zip(env_indices, envs, payload):
@@ -141,7 +148,8 @@ def worker_main(cfg, env_indices, layout, names, connection):
                     rewards.append(reward)
                     dones.append(done)
                 errors = sum(env.engine_errors for env in envs)
-                connection.send(("ok", (rewards, dones, continues, finished, errors)))
+                seats = [(env.acting_seat, env.both_seats) for env in envs]
+                connection.send(("ok", (rewards, dones, continues, finished, errors, seats)))
             elif command == "opponents":
                 for env in envs:
                     env.set_opponents(*payload)
@@ -180,6 +188,8 @@ class WorkerGames:
             self.slices.append(env_indices)
         self.num_envs = cfg.num_envs
         self.errors_per_worker = [0] * num_workers
+        self.acting_seats = np.zeros(cfg.num_envs, dtype=np.int64)
+        self.both_seats = np.zeros(cfg.num_envs, dtype=bool)
         atexit.register(self.close)        # also on Ctrl+C: stop the workers, free the shared memory
 
     def _ask_all(self, command, payloads):
@@ -195,8 +205,18 @@ class WorkerGames:
         return answers
 
     def reset(self):
-        self._ask_all("reset", [None] * len(self.connections))
+        answers = self._ask_all("reset", [None] * len(self.connections))
+        for indices, worker_seats in zip(self.slices, answers):
+            self._store_seats(indices, worker_seats)
         return self.shared.copy()
+
+    def _store_seats(self, indices, worker_seats):
+        self.acting_seats[indices] = [seat for seat, _ in worker_seats]
+        self.both_seats[indices] = [both for _, both in worker_seats]
+
+    def seats(self):
+        """See InProcessGames.seats."""
+        return self.acting_seats.copy(), self.both_seats.copy()
 
     def step(self, actions):
         answers = self._ask_all("step", [[actions[i] for i in indices] for indices in self.slices])
@@ -205,7 +225,8 @@ class WorkerGames:
         continues = np.zeros(self.num_envs, dtype=bool)
         finished = []
         for worker, (indices, (worker_rewards, worker_dones, worker_continues, worker_finished,
-                               errors)) in enumerate(zip(self.slices, answers)):
+                               errors, worker_seats)) in enumerate(zip(self.slices, answers)):
+            self._store_seats(indices, worker_seats)
             rewards[indices] = worker_rewards
             dones[indices] = worker_dones
             continues[indices] = worker_continues

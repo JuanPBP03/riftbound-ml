@@ -94,7 +94,7 @@ def step_games(envs, actions, pool=None):
     return observations, rewards, dones, continues, [game for game in finished if game is not None]
 
 
-OPPONENT_KINDS = ("random", "random-player", "scripted", "mcts", "ismcts", "snapshot")
+OPPONENT_KINDS = ("random", "random-player", "scripted", "mcts", "ismcts", "snapshot", "self")
 SNAPSHOT_OPPONENTS = ("snapshot", "snapshot:latest")     # frozen copies of the learner (curriculum.py)
 
 
@@ -112,6 +112,8 @@ def opponent_pool(spec):
             raise ValueError(f"unknown opponent {agent!r}; use one of {', '.join(OPPONENT_KINDS)}")
         if agent.startswith("snapshot") and agent not in SNAPSHOT_OPPONENTS:
             raise ValueError(f"unknown opponent {agent!r}; use 'snapshot' or 'snapshot:latest'")
+        if agent.startswith("self") and agent != "self":
+            raise ValueError(f"unknown opponent {agent!r}; 'self' takes no options")
         agents.append(agent)
         weights.append(int(weight))
     if not agents:
@@ -183,6 +185,11 @@ class RiftboundEnv:
         self.games_played = 0
         self.engine_errors = 0       # should stay 0
         self.learner_seat = 0        # 0 or 1 this game
+        # "self" games: the learner plays both seats (both_seats), and each
+        # decision is seen from the seat making it (acting_seat). Otherwise
+        # acting_seat is always learner_seat.
+        self.both_seats = False
+        self.acting_seat = 0
         self.last_game = None        # summary of the most recent finished game
         self.steps = None            # the current decision, split into steps (choices.py)
         self.last_step_continues_choice = False
@@ -202,9 +209,12 @@ class RiftboundEnv:
             self.opponent = self.opponent_random.choices(self.opponents, self.opponent_weights)[0]
         else:
             self.opponent = self.opponents[0]
-        # A snapshot plays the learner's decks (config.snapshot_decks); one draw
-        # either way, so the deck sequence stays in step.
-        decks = self.snapshot_decks if self.opponent in SNAPSHOT_OPPONENTS else self.opponent_decks
+        # A snapshot (or the learner itself, in "self" games) plays the learner's
+        # decks (config.snapshot_decks); one draw either way, so the deck
+        # sequence stays in step.
+        self.both_seats = self.opponent == "self"
+        mirror = self.opponent in SNAPSHOT_OPPONENTS or self.both_seats
+        decks = self.snapshot_decks if mirror else self.opponent_decks
         self.opponent_deck = self.deck_random.choice(decks)
         self.opponent_model, self.opponent_snapshot = None, ""
         if self.opponent in SNAPSHOT_OPPONENTS:
@@ -245,15 +255,18 @@ class RiftboundEnv:
             self.game.step(int(engine_index))
             self._advance()
             done = self.game.done() or self.game.num_decisions() >= self.max_decisions
-            outcome = self._outcome() if done else 0.0
+            # The reward goes to whoever made this last decision; in a "self"
+            # game the other seat's share is handled by compute_advantages.
+            mover_outcome = self._outcome(self.acting_seat) if done else 0.0
             end_reason = self.game.termination_reason() if done else ""
         except RuntimeError as error:                      # engine bug: end the game, keep training
             self.engine_errors += 1
             print(f"engine error, game ended as a draw: {error}")
-            done, outcome, end_reason = True, 0.0, "engine_error"
+            done, mover_outcome, end_reason = True, 0.0, "engine_error"
 
-        reward = compute_reward(done, outcome)
+        reward = compute_reward(done, mover_outcome)
         if done:
+            outcome = self._outcome(self.learner_seat) if end_reason != "engine_error" else 0.0
             self.last_game = {"outcome": outcome, "length": self.decisions_this_game,
                               "seat": self.learner_seat, "went_first": self.learner_went_first,
                               "learner_deck": deck_name(self.learner_deck),
@@ -267,7 +280,8 @@ class RiftboundEnv:
     def _observe(self):
         if self.steps is None:                             # a new decision: split it into steps
             self.steps = ChoiceSteps(*self.game.legal_action_rows())
-        return build_observation(self.game, self.learner_seat, self.representation, self.steps)
+            self.acting_seat = self.game.current_player() if self.both_seats else self.learner_seat
+        return build_observation(self.game, self.acting_seat, self.representation, self.steps)
 
     def _advance(self):
         """Play on until the learner has a real choice (or the game ends):
@@ -276,7 +290,7 @@ class RiftboundEnv:
         last real decision, because step() reports it."""
         game = self.game
         while not game.done() and game.num_decisions() < self.max_decisions:
-            if game.current_player() != self.learner_seat:
+            if game.current_player() != self.learner_seat and not self.both_seats:
                 if self.opponent_model is not None:
                     game.step(self._snapshot_move())
                 else:
@@ -304,8 +318,9 @@ class RiftboundEnv:
             if engine_index is not None:
                 return engine_index
 
-    def _outcome(self):
+    def _outcome(self, seat):
+        """+1 if `seat` won, -1 if it lost, 0 for a draw."""
         winner = self.game.winner()
-        if winner == self.learner_seat:
+        if winner == seat:
             return 1.0
         return -1.0 if winner in (0, 1) else 0.0

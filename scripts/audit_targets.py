@@ -13,6 +13,13 @@ exhausted (readying a unit that is already ready does nothing).
 Whether "own" or "opponent's" is right depends on the card: a buff or a ready
 belongs on your own unit, damage on theirs. The table shows each card's text
 so you can judge.
+
+A second table looks at timing: when the model aims an effect at its own unit,
+does that unit fight later the same turn? Most buffs here last "this turn", so
+one on a unit that doesn't fight is wasted. It also counts the combats per game
+and who won them. A combat = a battlefield that is contested while both players
+have units there (contested with only one side there is just a capture); its
+winner is whoever controls the battlefield once it's no longer contested.
 """
 import argparse
 import csv
@@ -37,6 +44,9 @@ from rbml.observation import build_observation
 from rbml.ppo import policy
 
 FEATURES = {name: i for i, name in enumerate(riftbound_py.Env.action_row_columns())}
+BATTLEFIELD = 158                   # alpharune features: battlefield b's header starts at 158 + 49*b
+BATTLEFIELD_SIZE = 49
+CONTROLLER, CONTESTED = 1, 2        # header fields: controller 0 none / 1 observer / 2 opponent; contested 0/1
 OBJECTS = {name: i for i, name in enumerate(riftbound_py.Env.action_object_columns())}
 UNIT = {name: i for i, name in enumerate(riftbound_py.Env.unit_columns())}
 
@@ -101,8 +111,9 @@ def target_of(objects):
 
 
 def audit_decision(game, seat, index):
-    """If the model just picked a board unit where it could have picked its own
-    or the opponent's: one record, else None."""
+    """If the model just picked a unit on the board: one record, else None.
+    had_choice: it could have picked its own unit or the opponent's (the
+    first table only counts these)."""
     features, objects = (np.asarray(part) for part in game.legal_action_rows())
     rows, ids = (np.asarray(part) for part in game.board_units(seat))
     units = {int(object_id): row for object_id, row in zip(ids, rows)}
@@ -115,13 +126,31 @@ def audit_decision(game, seat, index):
     candidates = [units[c] for c in candidates if c in units]
     mine = [row for row in candidates if row[UNIT["mine"]] > 0]
     theirs = [row for row in candidates if row[UNIT["mine"]] == 0]
-    if not mine or not theirs:
-        return None
     unit = units[picked]
-    return {"effect": effect, "picked_own": int(unit[UNIT["mine"]] > 0),
+    return {"effect": effect, "unit_id": picked, "had_choice": int(bool(mine and theirs)),
+            "fought_this_turn": 0, "picked_own": int(unit[UNIT["mine"]] > 0),
             "picked_exhausted": int(unit[UNIT["exhausted"]] > 0),
             "own_options": len(mine), "opponent_options": len(theirs),
             "opponent_exhausted_options": sum(int(row[UNIT["exhausted"]] > 0) for row in theirs)}
+
+
+def combats_now(game, seat):
+    """Battlefields in a combat right now (contested, with units of both players
+    there) → the ids of the units in each, and every battlefield's controller
+    (0 none, 1 = `seat`, 2 = the other player)."""
+    features = np.asarray(game.observation(seat))
+    rows, ids = (np.asarray(part) for part in game.board_units(seat))
+    combats, controllers = {}, {}
+    for slot in range(4):
+        header = BATTLEFIELD + BATTLEFIELD_SIZE * slot
+        controllers[slot] = int(features[header + CONTROLLER])
+        if not features[header + CONTESTED]:
+            continue
+        here = [i for i, row in enumerate(rows) if int(row[UNIT["location"]]) == slot + 1]
+        sides = {int(rows[i][UNIT["mine"]] > 0) for i in here}
+        if sides == {0, 1}:
+            combats[slot] = {int(ids[i]) for i in here}
+    return combats, controllers
 
 
 def play_game(task):
@@ -130,7 +159,22 @@ def play_game(task):
     game = riftbound_py.Env()
     game.reset(deck1, deck2, seed)
     records = []
+    combat_results = []                      # per combat: 1 model won, -1 lost, 0 neither controls it after
+    active, fought, turn = {}, set(), game.turn_number()
+    waiting = {}                             # own unit id → its records this turn, until it fights
     while not game.done() and game.num_decisions() < max_decisions:
+        # Combats: which units fight this turn, and who comes out controlling the battlefield.
+        if game.turn_number() != turn:
+            turn, fought, waiting = game.turn_number(), set(), {}
+        combats, controllers = combats_now(game, model_seat)
+        for slot in set(active) - set(combats):
+            combat_results.append({1: 1, 2: -1}.get(controllers[slot], 0))
+        active = combats
+        for units in combats.values():
+            fought |= units
+        for unit_id in [u for u in waiting if u in fought]:
+            for record_index in waiting.pop(unit_id):
+                records[record_index]["fought_this_turn"] = 1
         seat = game.current_player()
         if seat != model_seat:
             game.step(game.agent_choose(opponent, seed))
@@ -141,10 +185,14 @@ def play_game(task):
         index = model_choice(game, seat)
         record = audit_decision(game, seat, index)
         if record:
+            if record["picked_own"]:
+                record["fought_this_turn"] = int(record["unit_id"] in fought)
+                if not record["fought_this_turn"]:
+                    waiting.setdefault(record["unit_id"], []).append(len(records))
             records.append({"game": number, **record})
         game.step(index)
     won = int(game.done() and game.winner() == model_seat)
-    return records, won
+    return records, won, combat_results
 
 
 # ─── Main ─────────────────────────────────────────────────────────────────────
@@ -178,8 +226,10 @@ def main():
     with ProcessPoolExecutor(max_workers=args.workers, mp_context=get_context("spawn"),
                              initializer=init_worker, initargs=(args.checkpoint, args.greedy)) as executor:
         results = list(executor.map(play_game, tasks, chunksize=2))
-    records = [record for game_records, _ in results for record in game_records]
-    wins = sum(won for _, won in results)
+    all_records = [record for game_records, _, _ in results for record in game_records]
+    records = [record for record in all_records if record["had_choice"]]     # first table, as before
+    wins = sum(won for _, won, _ in results)
+    combats = [result for _, _, game_combats in results for result in game_combats]
 
     cards = card_table(cfg.alpharune_dir)
     by_effect = defaultdict(list)
@@ -200,13 +250,31 @@ def main():
           "\n  opp. & exhausted: picked an opponent's unit that was exhausted"
           " (for a \"ready\" effect, a real gift to the opponent).")
 
+    # Timing: of the effects aimed at its own units, how many went on a unit that fought that turn.
+    own = defaultdict(list)
+    for record in all_records:
+        if record["picked_own"] and record["effect"] > 0:      # 0 = no card (e.g. moving a unit)
+            own[record["effect"]].append(record)
+    won_combats, lost_combats = combats.count(1), combats.count(-1)
+    print(f"\nCombats: {len(combats) / args.games:.2f} per game ({len(combats)} in {args.games} games);"
+          f" the model won {won_combats}, lost {lost_combats}, {len(combats) - won_combats - lost_combats} neither")
+    print(f"\n  {'aimed at its own unit':<28} {'times':>5}  {'fought that turn':>16}   card text")
+    for effect, rows in sorted(own.items(), key=lambda item: -len(item[1]))[:12]:
+        name, text = cards.get(effect, (f"card {effect}", ""))
+        fought = sum(r["fought_this_turn"] for r in rows)
+        print(f"  {name[:28]:<28} {len(rows):>5}  {fought / len(rows):>16.0%}   {text[:90]}")
+    print("\n  fought that turn: the unit was in a combat (at a contested battlefield with enemy units)"
+          "\n  at some point that turn, when or after the effect was aimed at it. For a \"this turn\""
+          "\n  buff, the rest is wasted; for other effects (ready, shield, ...) it's just context.")
+
     if args.csv:
         with open(args.csv, "w", newline="") as file:
-            writer = csv.DictWriter(file, fieldnames=["game", "effect", "card", "picked_own", "picked_exhausted",
+            writer = csv.DictWriter(file, fieldnames=["game", "effect", "card", "unit_id", "had_choice",
+                                                      "picked_own", "picked_exhausted", "fought_this_turn",
                                                       "own_options", "opponent_options",
                                                       "opponent_exhausted_options"])
             writer.writeheader()
-            for record in records:
+            for record in all_records:
                 writer.writerow({**record, "card": cards.get(record["effect"], ("?",))[0]})
         print(f"\n  per-choice rows: {args.csv}")
 

@@ -2,9 +2,10 @@
 
     python tests/test_games.py --steps 400
     python tests/test_games.py --snapshot          # against a snapshot of an untrained network
+    python tests/test_games.py --self_play         # half the games: the learner plays both seats
 
 Runs the same games both ways with the same seeds and the same (random but
-seeded) choices, and compares every observation, reward and end of game.
+seeded) choices, and compares every observation, reward, end of game and deciding seat.
 """
 import argparse
 import dataclasses
@@ -23,6 +24,7 @@ def main():
     parser.add_argument("--steps", type=int, default=400)
     parser.add_argument("--representation", default="tokens")
     parser.add_argument("--snapshot", action="store_true", help="opponent: a snapshot of an untrained network")
+    parser.add_argument("--self_play", action="store_true", help="opponent mix: scripted + self (both seats)")
     args = parser.parse_args()
     cfg = dataclasses.replace(Config(), representation=args.representation, num_envs=6,
                               opponent="scripted", learner_decks="all", opponent_decks="all")
@@ -38,6 +40,9 @@ def main():
         pool.save(make_model(cfg), 0)
         local.set_opponents("snapshot", pool.paths())
         workers.set_opponents("snapshot", pool.paths())
+    if args.self_play:
+        local.set_opponents("self+scripted")
+        workers.set_opponents("self+scripted")
     try:
         chooser = random.Random(0)
         observation_a, observation_b = local.reset(), workers.reset()
@@ -55,10 +60,12 @@ def main():
             start = time.perf_counter()
             observation_b, rewards_b, dones_b, continues_b, finished_b = workers.step(actions)
             times["workers"] += time.perf_counter() - start
+            seats_a, seats_b = local.seats(), workers.seats()
             if not (np.array_equal(rewards_a, rewards_b) and np.array_equal(dones_a, dones_b)
-                    and np.array_equal(continues_a, continues_b) and len(finished_a) == len(finished_b)):
+                    and np.array_equal(continues_a, continues_b) and len(finished_a) == len(finished_b)
+                    and all(np.array_equal(a, b) for a, b in zip(seats_a, seats_b))):
                 mismatches += 1
-                print(f"step {step}: rewards / ends of games differ")
+                print(f"step {step}: rewards / ends of games / seats differ")
             games_finished += len(finished_a)
         print(f"{args.steps} steps × 6 games, {games_finished} games finished, {mismatches} mismatches")
         print(f"time: in-process {times['in-process']:.1f} s, 3 workers {times['workers']:.1f} s")
