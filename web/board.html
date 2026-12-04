@@ -376,6 +376,7 @@ function namesIn(f) {
       for (const card of zone[part] || []) names[card.id] = card.name;
   for (const bf of f.battlefields || []) for (const unit of bf.units) names[unit.id] = unit.name;
   for (const item of f.chain || []) if (item.source >= 0) names[item.source] = item.name;
+  if (f.champion) names[f.champion.id] = f.champion.name;
   return names;
 }
 
@@ -427,6 +428,16 @@ function render(f) {
   if (!me || !opp) return;
 
   const extra = legendAndChampion(f.render_text);
+  // The frame has no Champion Zone, so the champion drawn from the text view has
+  // no object id and couldn't be clicked. The relay marks the actions that play
+  // it from there: take its id from those.
+  const fromChampionZone = (f.legal || []).find(a => a.from_champion_zone);
+  for (const card of extra[mySeat]) {
+    if (card.role === 'Champion' && fromChampionZone) {
+      card.id = objectsOf(fromChampionZone).source[0];
+      f.champion = card;                                  // for namesIn
+    }
+  }
   fill($('me-legend'), extra[mySeat], {});
   fill($('opp-legend'), extra[oppSeat], {});
 

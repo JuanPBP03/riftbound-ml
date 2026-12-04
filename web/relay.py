@@ -304,9 +304,14 @@ def annotate_actions(frame, mirror):
     if not in_step(frame, mirror):
         return False
     _, objects = mirror.game.legal_action_rows()
-    for action, label, row in zip(frame["legal"], readable_labels(frame, mirror), objects):
+    for action, label, row, words in zip(frame["legal"], readable_labels(frame, mirror), objects,
+                                         mirror.game.legal_action_labels()):
         action["label"] = label
         action["objects"] = {role: int(object_id) for role, object_id in zip(OBJECT_ROLES, row) if object_id >= 0}
+        # riftbound's frame has no Champion Zone, so the page can't otherwise tell
+        # which card there these actions use (it draws the champion from the text view).
+        if " in the Champion Zone" in words:
+            action["from_champion_zone"] = True
     # The chain with what each item targets (riftbound's frame has only names, in its text view).
     if hasattr(mirror.game, "chain_items"):                 # (older builds of riftbound_py lack it)
         frame["chain"] = [{**item, "controller": "P1" if item["controller"] == 0 else "P2"}
