@@ -5,7 +5,8 @@
 
 After the learner's action, the game moves on until the learner has a real
 choice to make: the opponent plays its moves, and (if cfg.skip_forced_moves)
-the learner's forced moves – only one legal action – are played automatically.
+the learner's forced moves – only one legal action – are played automatically,
+as are (if cfg.auto_pay) its rune payments, with the engine's own choice.
 So every step() is one real learner decision. When done is True,
 observation is None and env.last_game describes the finished game; call
 reset() next.
@@ -93,6 +94,21 @@ def step_games(envs, actions, pool=None):
         results = list(pool.map(step_one, envs, actions))
     observations, rewards, dones, continues, finished = (list(part) for part in zip(*results))
     return observations, rewards, dones, continues, [game for game in finished if game is not None]
+
+
+# The questions of paying a cost rune by rune (resource_payment.h in alpharune):
+# their options are one rune of each kind, in the order the engine itself would
+# take them, so option 0 is the engine's own payment.
+_PROMPT_COLUMNS = [riftbound_py.Env.action_row_columns().index(f"prompt_{kind}")
+                   for kind in ("rune_for_energy", "rune_for_power")]
+
+
+def is_rune_payment(game):
+    """Whether the current decision is which rune pays the next point of a cost."""
+    if game.num_legal() < 2:
+        return False
+    rows, _ = game.legal_action_rows()
+    return bool(np.asarray(rows)[0, _PROMPT_COLUMNS].any())
 
 
 OPPONENT_KINDS = ("random", "random-player", "scripted", "mcts", "ismcts", "snapshot", "self", "model")
@@ -212,6 +228,7 @@ class RiftboundEnv:
         self.max_decisions = cfg.max_decisions
         self.representation = cfg.representation
         self.skip_forced_moves = cfg.skip_forced_moves
+        self.auto_pay = cfg.auto_pay
         self.seed = seed
         self.games_played = 0
         self.engine_errors = 0       # should stay 0
@@ -341,6 +358,8 @@ class RiftboundEnv:
                     game.step(game.agent_choose(self.opponent))
             elif self.skip_forced_moves and game.num_legal() == 1:
                 game.step(0)                               # the only legal action
+            elif self.auto_pay and is_rune_payment(game):
+                game.step(0)                               # the engine's own payment
             else:
                 return                                     # a real choice: back to the learner
             self.rewards.after_engine_step(game)
@@ -349,7 +368,7 @@ class RiftboundEnv:
         """The snapshot opponent's move: it sees only its own side and picks in
         steps like the learner (choices.py), sampling as in training."""
         game = self.game
-        if game.num_legal() == 1:
+        if game.num_legal() == 1 or (self.auto_pay and is_rune_payment(game)):
             return 0
         seat = 1 - self.learner_seat
         steps = ChoiceSteps(*game.legal_action_rows())

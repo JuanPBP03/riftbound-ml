@@ -50,7 +50,7 @@ from rbml.checkpoint import load_model                                     # noq
 from rbml.observation import build_observation                             # noqa: E402
 from rbml.choices import ChoiceSteps                                    # noqa: E402
 from rbml.buffer import to_tensors                                         # noqa: E402
-from rbml.env import deck_file, deck_pool                                            # noqa: E402
+from rbml.env import deck_file, deck_pool, is_rune_payment                                            # noqa: E402
 from rbml.ppo import policy                                                # noqa: E402
 
 SEAT_NUMBER = {"P1": 0, "P2": 1}
@@ -111,6 +111,8 @@ class Agent:
         """labels: the options' words, names: object id → card name (both for --explain)."""
         if mirror.game.num_legal() == 1:                  # forced move: nothing to decide
             return 0
+        if getattr(self.cfg, "auto_pay", False) and is_rune_payment(mirror.game):
+            return 0                                      # trained to leave payments to the engine
         # The same steps as in training (choices.py): pick the action, then
         # its targets, until the picks name one of the engine's actions.
         steps = ChoiceSteps(*mirror.game.legal_action_rows())

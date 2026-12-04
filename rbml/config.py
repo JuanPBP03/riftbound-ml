@@ -60,6 +60,13 @@ class Config:
     # Play the learner's moves that have only one legal action (≈38% of them,
     # mostly passing priority) automatically, without asking the network.
     skip_forced_moves: bool = True
+    # Pay costs automatically: which rune to exhaust for energy or recycle for
+    # power is answered with the engine's own choice (the first option, as the
+    # scripted agent always picks), for every seat a network plays. In scripted
+    # play these questions are ~48% of all decisions with a choice; skipping
+    # them leaves the agent's decisions (and its credit assignment) to moves
+    # that matter, at the cost of never learning a cleverer payment.
+    auto_pay: bool = False
 
     # What the agent sees, and the network that reads it (always switched together):
     #   "flat"   – alpharune's 10,944-number vector + an MLP (the baseline)
