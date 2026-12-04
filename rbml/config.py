@@ -67,6 +67,12 @@ class Config:
     # them leaves the agent's decisions (and its credit assignment) to moves
     # that matter, at the cost of never learning a cleverer payment.
     auto_pay: bool = False
+    # Moves as two steps, like targets: "move to battlefield X", then which
+    # unit (choices.py). Without it each unit-and-destination pair is its own
+    # option, so moving as a whole loses to a single End Turn under greedy play
+    # even when the agent prefers to move. Off by default: models trained
+    # without it never saw moves split this way.
+    moves_in_steps: bool = False
 
     # What the agent sees, and the network that reads it (always switched together):
     #   "flat"   – alpharune's 10,944-number vector + an MLP (the baseline)
@@ -92,6 +98,11 @@ class Config:
     # then judged against the value of having chosen Rampage, not of the bare
     # board: a lower-noise learning signal for target picks. Both models.
     value_sees_choice: bool = False
+    # Token mode: also read the delayed abilities waiting to fire (which card,
+    # whose, ends this turn, ...) as tokens. Without them the agent only sees a
+    # count, so after casting Imperial Decree it can't tell the effect is
+    # active. Off by default: models trained without it have no input for them.
+    delayed_tokens: bool = False
 
     # Training length
     total_steps: int = 200_000      # learner decisions in total

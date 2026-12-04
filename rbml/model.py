@@ -28,7 +28,8 @@ def make_model(cfg):
     if cfg.representation == "tokens":
         from rbml.model_tokens import TokenAttention
         return TokenAttention(cross_attention=cfg.cross_attention, value_sees_choice=cfg.value_sees_choice,
-                              card_embedding=cfg.card_embedding, alpharune_dir=cfg.alpharune_dir)
+                              card_embedding=cfg.card_embedding, alpharune_dir=cfg.alpharune_dir,
+                              delayed_tokens=cfg.delayed_tokens, moves_in_steps=cfg.moves_in_steps)
     raise ValueError(f"unknown representation {cfg.representation!r}")
 
 

@@ -29,7 +29,7 @@ def policy(model, observation):
 PADDED_TABLES = {
     "actions": ("mask", ["actions", "action_target"]),
     **{name: (f"{name}_mask", [name]) for name in
-       ["battlefields", "champions", "hand", "chain", "units", "zone_cards"]},
+       ["battlefields", "champions", "hand", "chain", "units", "zone_cards", "delayed"]},
 }
 
 

@@ -89,10 +89,12 @@ class TokenInput(nn.Module):
     columns are squashed numbers; together they go through one linear layer.
     Each token type has its own TokenInput because the row widths differ."""
 
-    def __init__(self, columns, card_embedding):
+    def __init__(self, columns, card_embedding, ignore=()):
         super().__init__()
         self.id_columns = layout.card_id_columns(columns)
-        self.number_columns = [i for i in range(len(columns)) if i not in self.id_columns]
+        # `ignore`: columns this model doesn't read (newer ones an older setup lacks)
+        self.number_columns = [i for i in range(len(columns))
+                               if i not in self.id_columns and columns[i] not in ignore]
         # The same column lists as tensors that move to the GPU with the model:
         # indexing a GPU tensor with a Python list copies the list over first,
         # and waits for the GPU each time (non-persistent: not in checkpoints).
@@ -110,8 +112,14 @@ class TokenInput(nn.Module):
 
 
 class TokenAttention(nn.Module):
-    def __init__(self, cross_attention=True, value_sees_choice=False, card_embedding="id", alpharune_dir=None):
+    def __init__(self, cross_attention=True, value_sees_choice=False, card_embedding="id", alpharune_dir=None,
+                 delayed_tokens=False, moves_in_steps=False):
         super().__init__()
+        # The token types this model reads: every one, except optional types
+        # not switched on (layout.OPTIONAL_TOKEN_TYPES).
+        switched_on = {"delayed_tokens": delayed_tokens}
+        self.token_types = {name: spec for name, spec in layout.TOKEN_TYPES.items()
+                            if switched_on.get(layout.OPTIONAL_TOKEN_TYPES.get(name), True)}
         self.use_cross_attention = cross_attention
         self.value_sees_choice = value_sees_choice
         # Shared by every token type, the legends and the actions:
@@ -119,8 +127,9 @@ class TokenAttention(nn.Module):
 
         # Step 1: one input layer per token type, plus one for the global token
         self.token_inputs = nn.ModuleDict({
-            name: TokenInput(columns, self.card_embedding)
-            for name, (_, columns) in layout.TOKEN_TYPES.items()})
+            name: TokenInput(columns, self.card_embedding,
+                             ignore=() if moves_in_steps or name != "units" else ("moving_now",))
+            for name, (_, columns) in self.token_types.items()})
         self.global_input = nn.Linear(layout.GLOBAL_SIZE + 2 * CARD_EMBEDDING_SIZE, TOKEN_SIZE)
 
         # Step 2: the attention encoder
@@ -176,14 +185,14 @@ class TokenAttention(nn.Module):
 
     def make_tokens(self, observation):
         """All parts → one token sequence (batch, n_tokens, 64), its mask, and
-        where the unit tokens start. Order: global, then TOKEN_TYPES in order."""
+        where the unit tokens start. Order: global, then the token types in order."""
         global_token = self.make_global_token(observation)              # (batch, 1, 64)
         batch_size = global_token.shape[0]
         sequence = [global_token]
         mask = [torch.ones(batch_size, 1, dtype=torch.bool, device=global_token.device)]
         position, units_start = 1, None
 
-        for name, (_, columns) in layout.TOKEN_TYPES.items():
+        for name, (_, columns) in self.token_types.items():
             rows = observation[name]
             card_ids = self.card_ids_of(name, rows, columns, self.token_inputs[name].id_index)
             tokens = self.token_inputs[name](rows, card_ids)

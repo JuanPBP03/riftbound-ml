@@ -156,6 +156,17 @@ AgentSpec parseSpec(const std::string& s) {
 
 // ─── Board units ─────────────────────────────────────────────────────────────
 // One row per unit in either base or on any battlefield. Column order:
+// Columns of Env::delayed_abilities(): one row per delayed ability still waiting.
+const std::vector<std::string> kDelayedColumns = {
+    "card_id",         // the card that made it (Imperial Decree, Deadly Flourish, ...)
+    "mine",            // 1 if the observing player controls it
+    "watches_me",      // 1 if it waits for the observing player's events
+    "ends_this_turn",  // 1 if it expires at the end of this turn
+    "until_fired",     // 1 if it never expires, only fires ("at your next Main Phase")
+    "repeats",         // 1 if it fires on every matching event, not just once
+    "about_a_unit",    // 1 if it is about one object ("when IT dies")
+};
+
 const std::vector<std::string> kUnitColumns = {
     "mine",            // 1 if controlled by the observing player
     "location",        // 0 = base, 1..4 = battlefield slot 1..4
@@ -711,6 +722,50 @@ public:
         return out;
     }
 
+    // Delayed abilities waiting to fire (CR 389), as seen by `player`:
+    // float32[n, len(delayed_columns())]. Imperial Decree's "when any unit
+    // takes damage this turn, kill it" is one. observation() only counts them,
+    // so without this an agent can't tell which effect is waiting. They are
+    // made by cards played face up, so both players know them.
+    py::array_t<float> delayed_abilities(int player) const {
+        const GameState& state = engine().state();
+        const PlayerId me = fromIndex(player);
+        const int turn = state.turn.turn_number;
+        std::vector<const DelayedAbility*> waiting;
+        for (const auto& da : state.delayed_abilities)
+            if (!da.fired) waiting.push_back(&da);
+        const py::ssize_t n = static_cast<py::ssize_t>(waiting.size());
+        const py::ssize_t cols = static_cast<py::ssize_t>(kDelayedColumns.size());
+        py::array_t<float> out({n, cols});
+        auto r = out.mutable_unchecked<2>();
+        for (py::ssize_t i = 0; i < n; ++i) {
+            const DelayedAbility& da = *waiting[i];
+            r(i, 0) = cardIdOrZero(da.card_def_id);
+            r(i, 1) = da.controller == me ? 1.0f : 0.0f;
+            r(i, 2) = da.watches() == me ? 1.0f : 0.0f;
+            r(i, 3) = da.expiresAtEndOf(turn) ? 1.0f : 0.0f;
+            r(i, 4) = da.expires_on_turn == DelayedAbility::kUntilFired ? 1.0f : 0.0f;
+            r(i, 5) = da.repeats ? 1.0f : 0.0f;
+            r(i, 6) = (da.subject != kInvalidId || da.target_filter != kInvalidId) ? 1.0f : 0.0f;
+        }
+        return out;
+    }
+
+    static std::vector<std::string> delayed_columns() { return kDelayedColumns; }
+
+    // The standard move `player` is declaring (patches/alpharune/0002): while
+    // the engine asks "move another unit with this move", nothing has moved
+    // yet, so the board doesn't show it. → (place: 0 = base, 1..4 = battlefield
+    // slot, -1 = no move in progress; object ids of the units in it so far,
+    // matching board_units()'s).
+    py::tuple move_in_progress(int player) const {
+        const auto& move = engine().state().move_in_progress;
+        std::vector<int64_t> units;
+        if (move.units.empty() || move.player != fromIndex(player)) return py::make_tuple(-1, units);
+        for (auto id : move.units) units.push_back(objectIdOrMinusOne(id));
+        return py::make_tuple(placeOf(move.destination), units);
+    }
+
     static std::vector<std::string> unit_columns() { return kUnitColumns; }
 
     // Human-readable description of each legal choice (for the demo and
@@ -848,6 +903,9 @@ PYBIND11_MODULE(riftbound_py, m) {
         .def("hidden_cards", &Env::hidden_cards, py::arg("observer"))
         .def("chain_items", &Env::chain_items)
         .def_static("unit_columns", &Env::unit_columns)
+        .def("delayed_abilities", &Env::delayed_abilities, py::arg("player"))
+        .def_static("delayed_columns", &Env::delayed_columns)
+        .def("move_in_progress", &Env::move_in_progress, py::arg("player"))
         .def("winner", &Env::winner)
         .def("scores", &Env::scores)
         .def("termination_reason", &Env::termination_reason)

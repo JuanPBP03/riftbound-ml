@@ -40,9 +40,9 @@ import torch
 
 from rbml import riftbound_py
 from rbml.checkpoint import load_model
-from rbml.choices import ChoiceSteps
+from rbml.choices import choice_steps
 from rbml.config import Config
-from rbml.env import deck_pool
+from rbml.env import deck_pool, is_rune_payment
 from rbml.observation import build_observation
 from rbml.ppo import policy
 
@@ -84,7 +84,9 @@ def init_worker(checkpoint, greedy):
 
 def model_choice(game, seat):
     cfg, model, greedy = MODEL
-    steps = ChoiceSteps(*game.legal_action_rows())
+    if cfg.auto_pay and is_rune_payment(game):
+        return 0                                      # trained to leave payments to the engine
+    steps = choice_steps(game, cfg.moves_in_steps)
     while True:
         observation = build_observation(game, seat, cfg.representation, steps)
         batch = {part: torch.as_tensor(np.asarray(array)[None]) for part, array in observation.items()}

@@ -2,7 +2,8 @@
 every engine action reachable, and every path of picks must end at an engine
 action that matches the picks (targets, or a mulligan's cards).
 
-    python tests/test_choices.py --games 100
+    python tests/test_choices.py --games 100                 (moves as one step)
+    python tests/test_choices.py --games 100 --moves_in_steps   (moves in two: where, which unit)
 
 For each decision it walks every possible path of picks (all options at every
 step) and checks:
@@ -43,6 +44,7 @@ SLOTS = sum(PICK_OBJECTS.values(), [])
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--games", type=int, default=100)
+    parser.add_argument("--moves_in_steps", action="store_true", help="as config.moves_in_steps")
     args = parser.parse_args()
     decks = sorted(glob.glob(os.path.join(Config().alpharune_dir, "decks", "*.txt")))
 
@@ -57,7 +59,8 @@ def main():
             if num_legal > 1:
                 decisions += 1
                 features, objects = game.legal_action_rows()
-                steps = ChoiceSteps(features, objects)
+                in_progress = game.move_in_progress(game.current_player()) if args.moves_in_steps else (-1, [])
+                steps = ChoiceSteps(features, objects, args.moves_in_steps, in_progress)
                 reached = set()
                 for picked, row in all_paths(steps):
                     reached.add(row)

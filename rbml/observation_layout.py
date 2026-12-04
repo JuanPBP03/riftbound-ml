@@ -83,8 +83,13 @@ CHAIN_COLUMNS = ["source_id", "mine", "target1_id", "target2_id"]
 # The wrapper's 21 unit columns, with its single "location" number (0 = base,
 # 1-4 = battlefield) replaced by the one-hot LOCATION_COLUMNS.
 WRAPPER_UNIT_COLUMNS = riftbound_py.Env.unit_columns()
-UNIT_COLUMNS = [name for name in WRAPPER_UNIT_COLUMNS if name != "location"] + LOCATION_COLUMNS
+# Plus "moving_now": 1 for the units already in a move its player is still
+# adding units to (config.moves_in_steps; a model without it ignores the column).
+UNIT_COLUMNS = [name for name in WRAPPER_UNIT_COLUMNS if name != "location"] + LOCATION_COLUMNS + ["moving_now"]
 ZONE_COLUMNS = ["card_id", "zone", "count"]
+# Delayed abilities still waiting to fire (Imperial Decree's "this turn", Deadly
+# Flourish's "when it dies", ...): the wrapper's columns, card id first.
+DELAYED_COLUMNS = riftbound_py.Env.delayed_columns()
 
 # name → (maximum rows, column names). This order is also the order of the tokens
 # in the model's sequence (after the single global token).
@@ -95,7 +100,11 @@ TOKEN_TYPES = {
     "chain": (4, CHAIN_COLUMNS),
     "units": (40, UNIT_COLUMNS),            # largest seen in 150 scripted games: 19; 41 once vs MCTS (observation.units_to_keep)
     "zone_cards": (64, ZONE_COLUMNS),       # largest seen in 150 scripted games: 38
+    "delayed": (8, DELAYED_COLUMNS),        # read only by a model with config.delayed_tokens
 }
+# Token types a model reads only when switched on (older checkpoints have no
+# input layer for them).
+OPTIONAL_TOKEN_TYPES = {"delayed": "delayed_tokens"}
 
 # Pointers: for each action, which units-row it involves in each of these roles (-1 = none)
 # (object columns of Env.legal_action_rows(); the mulligan cards are in hand, not units)

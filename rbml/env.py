@@ -27,7 +27,7 @@ import torch
 
 from rbml import riftbound_py
 
-from rbml.choices import ChoiceSteps
+from rbml.choices import choice_steps
 from rbml.model import make_model
 from rbml.observation import build_observation
 from rbml.ppo import policy
@@ -221,6 +221,7 @@ class RiftboundEnv:
         self.snapshot_paths = []         # the learner's frozen copies to draw from (set_opponents)
         self.opponent_model = None       # this game's network opponent (snapshot or model:<path>), if any
         self.opponent_representation = cfg.representation      # ... and the representation it reads
+        self.opponent_cfg = cfg                                 # ... and the settings it was trained with
         # Extra rewards from a reward file (rewards.py); none by default.
         self.reward_spec = RewardSpec.load(cfg.reward_file)
         self.rewards = RewardTracker(self.reward_spec, cfg.gamma)
@@ -269,9 +270,11 @@ class RiftboundEnv:
         self.opponent_deck = self.deck_random.choice(decks)
         self.opponent_model, self.opponent_snapshot = None, ""
         self.opponent_representation = self.representation
+        self.opponent_cfg = self.cfg
         if self.opponent.startswith("model:"):
             opponent_cfg, self.opponent_model = FIXED_MODELS.get(self.opponent[len("model:"):])
             self.opponent_representation = opponent_cfg.representation
+            self.opponent_cfg = opponent_cfg
         if self.opponent in SNAPSHOT_OPPONENTS:
             if not self.snapshot_paths:
                 raise RuntimeError("a snapshot opponent was drawn, but there are no snapshots yet "
@@ -340,7 +343,7 @@ class RiftboundEnv:
 
     def _observe(self):
         if self.steps is None:                             # a new decision: split it into steps
-            self.steps = ChoiceSteps(*self.game.legal_action_rows())
+            self.steps = choice_steps(self.game, self.cfg.moves_in_steps)
             self.acting_seat = self.game.current_player() if self.both_seats else self.learner_seat
         return build_observation(self.game, self.acting_seat, self.representation, self.steps)
 
@@ -368,10 +371,12 @@ class RiftboundEnv:
         """The snapshot opponent's move: it sees only its own side and picks in
         steps like the learner (choices.py), sampling as in training."""
         game = self.game
-        if game.num_legal() == 1 or (self.auto_pay and is_rune_payment(game)):
+        # Its own settings: the learner's for snapshot and self games, the
+        # checkpoint's own for model:<path> (it may predate auto_pay or moves_in_steps).
+        if game.num_legal() == 1 or (self.opponent_cfg.auto_pay and is_rune_payment(game)):
             return 0
         seat = 1 - self.learner_seat
-        steps = ChoiceSteps(*game.legal_action_rows())
+        steps = choice_steps(game, self.opponent_cfg.moves_in_steps)
         while True:
             observation = build_observation(game, seat, self.opponent_representation, steps)
             batch = {part: torch.as_tensor(np.asarray(array)[None]) for part, array in observation.items()}

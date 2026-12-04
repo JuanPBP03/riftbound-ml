@@ -51,8 +51,9 @@ def build_tokens(game, player, steps):
         "champions": champion_rows(flat),
         "hand": hand_rows(flat),
         "chain": chain_rows(flat),
-        "units": unit_rows(units),
+        "units": unit_rows(units, unit_object_ids, steps.moving_units),
         "zone_cards": zone_card_rows(flat),
+        "delayed": delayed_rows(game, player),
     }
     observation = {"global": global_numbers(flat), "legends": legend_ids(flat),
                    "actions": actions, "mask": mask,
@@ -64,6 +65,14 @@ def build_tokens(game, player, steps):
 
 
 # ─── Token mode: one function per part ───────────────────────────────────────
+
+def delayed_rows(game, player):
+    """Delayed abilities still waiting (the wrapper's rows), at most 8: the
+    observation itself only counts them."""
+    rows = np.asarray(game.delayed_abilities(player), dtype=np.float32)
+    return rows[:layout.TOKEN_TYPES["delayed"][0]].tolist()
+
+
 
 def global_numbers(flat):
     """Game-level numbers: scores, runes, turn, phase, zone sizes, ... (not card ids)."""
@@ -112,14 +121,16 @@ def units_to_keep(units, unit_object_ids, steps):
     return units[keep], unit_object_ids[keep]
 
 
-def unit_rows(units):
+def unit_rows(units, object_ids=(), moving=frozenset()):
     """The wrapper's unit rows, with the 'location' number (0 = base, 1-4 =
-    battlefield) turned into the one-hot location columns."""
+    battlefield) turned into the one-hot location columns, and 'moving_now'
+    for the units in a move still being declared (choices.ChoiceSteps.moving_units)."""
     location = layout.WRAPPER_UNIT_COLUMNS.index("location")
     rows = []
-    for unit in units:
+    for unit, object_id in zip(units, object_ids if len(object_ids) else [-1] * len(units)):
         other_columns = [value for i, value in enumerate(unit) if i != location]
-        rows.append(other_columns + one_hot(int(unit[location]), len(layout.LOCATION_COLUMNS)))
+        rows.append(other_columns + one_hot(int(unit[location]), len(layout.LOCATION_COLUMNS))
+                    + [1.0 if int(object_id) in moving else 0.0])
     return rows
 
 

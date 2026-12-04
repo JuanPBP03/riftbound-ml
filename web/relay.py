@@ -48,7 +48,7 @@ from rbml import riftbound_py                                                   
 from rbml.config import Config                                             # noqa: E402
 from rbml.checkpoint import load_model                                     # noqa: E402
 from rbml.observation import build_observation                             # noqa: E402
-from rbml.choices import ChoiceSteps                                    # noqa: E402
+from rbml.choices import choice_steps                                    # noqa: E402
 from rbml.buffer import to_tensors                                         # noqa: E402
 from rbml.env import deck_file, deck_pool, is_rune_payment                                            # noqa: E402
 from rbml.ppo import policy                                                # noqa: E402
@@ -111,11 +111,11 @@ class Agent:
         """labels: the options' words, names: object id → card name (both for --explain)."""
         if mirror.game.num_legal() == 1:                  # forced move: nothing to decide
             return 0
-        if getattr(self.cfg, "auto_pay", False) and is_rune_payment(mirror.game):
+        if self.cfg.auto_pay and is_rune_payment(mirror.game):
             return 0                                      # trained to leave payments to the engine
         # The same steps as in training (choices.py): pick the action, then
         # its targets, until the picks name one of the engine's actions.
-        steps = ChoiceSteps(*mirror.game.legal_action_rows())
+        steps = choice_steps(mirror.game, self.cfg.moves_in_steps)
         while True:
             observation = build_observation(mirror.game, seat, self.cfg.representation, steps)
             with torch.no_grad():
@@ -142,8 +142,12 @@ class Agent:
             elif pick is not None:                     # a target or card picked, more to come
                 words = f"pick {names.get(int(pick), 'none') if pick >= 0 else 'none'}  ({len(rows)} ways to finish)"
             else:
-                shared = os.path.commonprefix([labels[row] for row in rows]).rstrip(" →@:-#0123456789")
-                words = f"{shared or 'choose'} …  ({len(rows)} ways to finish)"
+                texts = [labels[row] for row in rows]
+                shared = os.path.commonprefix(texts).rstrip(" →@:-#0123456789")
+                # ... and the shared ending: a move's destination ("Move … -> Grove")
+                ending = os.path.commonprefix([t[::-1] for t in texts])[::-1]
+                ending = ending[ending.find(" -> "):] if " -> " in ending else ""
+                words = f"{shared or 'choose'} …{ending}  ({len(rows)} ways to finish)"
             marker = "→" if option == chosen else " "
             print(f"   {marker} {probabilities[option]:6.1%}  {words}", flush=True)
 

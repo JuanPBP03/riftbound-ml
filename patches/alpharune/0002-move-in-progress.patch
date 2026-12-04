@@ -1,0 +1,45 @@
+diff --git a/src/core/game_state.h b/src/core/game_state.h
+index bf5f769..5780828 100644
+--- a/src/core/game_state.h
++++ b/src/core/game_state.h
+@@ -1053,6 +1053,17 @@ struct GameState {
+     // Delayed abilities (Phase 5, CR 389-392)
+     std::vector<DelayedAbility> delayed_abilities;
+ 
++    /// riftbound-ml: the standard move being declared (CR 144.3) while its
++    /// player is asked whether more units join it. Nothing has moved yet, so
++    /// without this an observer can't tell where the move goes or who is in
++    /// it. Set and cleared by executeStandardMove; `units` empty otherwise.
++    struct MoveInProgress {
++        PlayerId player = PlayerId::None;
++        std::optional<LocationId> destination;
++        std::vector<GameObjectId> units;
++    };
++    MoveInProgress move_in_progress;
++
+     /// "It gains [Keyword N] this combat": a continuous effect a resolved
+     /// ability created (EffectExecutor::giveKeywordThisCombat). It lasts while
+     /// the combat at `battlefield` that was going on when it was made goes on
+diff --git a/src/engine/game_engine.cpp b/src/engine/game_engine.cpp
+index 4df0e69..05c4099 100644
+--- a/src/engine/game_engine.cpp
++++ b/src/engine/game_engine.cpp
+@@ -5024,6 +5024,8 @@ void GameEngine::executeStandardMove(const Intent& intent) {
+     // added, and a unit the player cannot pay for is not offered.
+     std::vector<GameObjectId> moving = intent.units_to_move;
+     if (moving.size() == 1) {
++        // riftbound-ml: visible while the player adds units (GameState::move_in_progress).
++        state_.move_in_progress = {intent.player, dest, moving};
+         int tax = 0;
+         if (std::holds_alternative<BattlefieldLocation>(dest))
+             tax = getBattlefield(std::get<BattlefieldLocation>(dest).id)
+@@ -5066,7 +5068,9 @@ void GameEngine::executeStandardMove(const Intent& intent) {
+                                  std::to_string(tax) + " [A] to move another unit there");
+             }
+             moving.push_back(chosen.chosen_objects.front());
++            state_.move_in_progress.units = moving;
+         }
++        state_.move_in_progress = {};
+     }
+ 
+     for (auto unit_id : moving) {

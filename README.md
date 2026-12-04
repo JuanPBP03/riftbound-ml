@@ -79,7 +79,9 @@ Key settings:
 | `representation` | `flat` (MLP on alpharune's feature vector) or `tokens` (attention model) |
 | `reward_file` | extra rewards on top of the game result: a TOML file with `[bonus]` terms (change the goal: teachers) and/or `[potential]` terms (shaping that keeps the goal); see `rbml/rewards.py` and `teachers/` |
 | `auto_pay` | `true`: which rune pays each point of a cost is left to the engine (its first option, as the scripted agent picks), instead of being ~half of the agent's decisions. Off by default; keep it the same within a comparison |
+| `moves_in_steps` | `true`: a move is two steps, "move to battlefield X" then which unit, the way targets already are; and when the engine asks "move another unit with this move?", each option shows the move's destination and the units already in it are marked `moving_now` (nothing has moved yet, so the board alone doesn't show it). Without it every unit-and-destination pair is its own option, so moving loses to End Turn under greedy play even when the agent prefers to move. Off by default; models trained without it keep seeing moves as before. Needs the rebuilt engine (patch 0002) |
 | `lr_floor` | where the learning rate ends, as a fraction of `learning_rate` (falls linearly): 0 = down to ~0 (default), 0.2 = a fifth of it, 1 = constant |
+| `delayed_tokens` | token mode: `true` adds the delayed abilities waiting to fire (Imperial Decree's "this turn", Deadly Flourish's "when it dies") as tokens: which card, whose, ends this turn, repeats. Without them the agent sees only a count. Off by default (older checkpoints have no input for them); needs the rebuilt wrapper (`cmake --build build_py --target riftbound_py`, or `./setup.sh`) |
 | `card_embedding` | tokens model: `id` (a learned vector per card) or `attributes` (computed from each card's type, domains, costs, might, keywords and effect terms like `[Stun]`; see `rbml/cards.py`) |
 | `attention_kernel` | `auto` or `math`: which GPU kernel computes attention (speed only; `math` can be much faster on older GPUs, compare with `profile_training.py`) |
 | `value_sees_choice` | `true`: the value head also sees the options being chosen between, so a spell's target pick is judged against the value of having chosen that spell (default `false`; `--init_model` from a model without it works, its value starts out unchanged) |
@@ -153,7 +155,7 @@ self-play is working: the learner is playing itself). Every snapshot stays on di
 | `python web/sync_test.py` | checks the browser game and the Python copy stay identical |
 | `python scripts/inspect_choices.py` | shows decisions as the agent sees them, and flags any where different choices look identical |
 | `python tests/test_games.py` | checks that worker processes play exactly the same games as one process |
-| `python tests/test_choices.py` | checks that splitting decisions into steps (card, then targets) keeps every action reachable |
+| `python tests/test_choices.py` | checks that splitting decisions into steps (card, then targets; with `--moves_in_steps`, destination then unit) keeps every action reachable |
 
 ## Layout
 
@@ -163,7 +165,7 @@ rbml/                    the library (imported as `rbml`)
   env.py                 one game from the learner's side (opponent, decks, rewards)
   curriculum.py          the opponent schedule and the snapshot pool (self-play)
   cards.py               each card's attributes from alpharune's card files (card_embedding=attributes)
-  choices.py             splits each decision into steps: which action, then its targets
+  choices.py             splits each decision into steps: which action, then its targets (or, with moves_in_steps, which unit moves)
   observation*.py        game state → model input (flat vector or tokens)
   model*.py              the two models: FlatMLP and TokenAttention
   buffer.py, ppo.py      rollout storage and the PPO update
