@@ -4,3 +4,4 @@ torch>=2.1                       # CPU or CUDA build: pip picks the right one fo
 tensorboard                      # torch.utils.tensorboard: training curves
 pybind11                         # optional: the build downloads it otherwise
 tomli; python_version < "3.11"   # reading reward files on older Python (3.11+ has tomllib)
+websockets>=13                   # web/relay.py and web/sync_test.py (13 added websockets.asyncio)
