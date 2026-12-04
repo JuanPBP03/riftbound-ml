@@ -79,6 +79,7 @@ Key settings:
 | `representation` | `flat` (MLP on alpharune's feature vector) or `tokens` (attention model) |
 | `reward_file` | extra rewards on top of the game result: a TOML file with `[bonus]` terms (change the goal: teachers) and/or `[potential]` terms (shaping that keeps the goal); see `rbml/rewards.py` and `teachers/` |
 | `auto_pay` | `true`: which rune pays each point of a cost is left to the engine (its first option, as the scripted agent picks), instead of being ~half of the agent's decisions. Off by default; keep it the same within a comparison |
+| `lr_floor` | where the learning rate ends, as a fraction of `learning_rate` (falls linearly): 0 = down to ~0 (default), 0.2 = a fifth of it, 1 = constant |
 | `card_embedding` | tokens model: `id` (a learned vector per card) or `attributes` (computed from each card's type, domains, costs, might, keywords and effect terms like `[Stun]`; see `rbml/cards.py`) |
 | `attention_kernel` | `auto` or `math`: which GPU kernel computes attention (speed only; `math` can be much faster on older GPUs, compare with `profile_training.py`) |
 | `value_sees_choice` | `true`: the value head also sees the options being chosen between, so a spell's target pick is judged against the value of having chosen that spell (default `false`; `--init_model` from a model without it works, its value starts out unchanged) |

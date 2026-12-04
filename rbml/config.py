@@ -108,6 +108,11 @@ class Config:
 
     # PPO
     learning_rate: float = 2.5e-4
+    # The rate falls linearly from learning_rate to learning_rate × lr_floor over
+    # the run. 0 = down to ~0 (CleanRL's annealing); 1 = constant. A floor keeps
+    # the late updates able to change the policy, e.g. against snapshots that
+    # keep improving.
+    lr_floor: float = 0.0
     gamma: float = 0.995            # how much future reward counts
     gae_lambda: float = 0.95
     update_epochs: int = 4          # passes over each rollout

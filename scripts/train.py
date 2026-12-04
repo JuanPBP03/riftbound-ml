@@ -115,8 +115,9 @@ def train(cfg: Config):
     start_time, decisions_at_start = time.time(), total_decisions
 
     for update in range(first_update, num_updates + 1):
-        # Learning-rate annealing: full rate at the start, close to 0 at the end.
-        optimizer.param_groups[0]["lr"] = cfg.learning_rate * (1 - (update - 1) / num_updates)
+        # Learning-rate annealing: full rate at the start, learning_rate × lr_floor at the end.
+        progress = (update - 1) / num_updates
+        optimizer.param_groups[0]["lr"] = cfg.learning_rate * (1 - progress * (1 - cfg.lr_floor))
         # Next curriculum stage and/or new snapshots: from each game's next game on.
         stage = stage_at(stages, total_decisions)
         if (stage, snapshots.names) != opponents_sent:
@@ -176,6 +177,7 @@ def train(cfg: Config):
         else:
             win_rate = float("nan")
         writer.add_scalar("games/engine_errors", games.engine_errors(), total_decisions)
+        writer.add_scalar("diagnostics/learning_rate", optimizer.param_groups[0]["lr"], total_decisions)
         for term in [*reward_spec.bonus, *reward_spec.potential]:          # reward file terms, per game
             totals = [game["reward_terms"].get(term, 0.0) for game in finished_games]
             if totals:
