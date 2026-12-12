@@ -85,6 +85,7 @@ Key settings:
 | `card_embedding` | tokens model: `id` (a learned vector per card) or `attributes` (computed from each card's type, domains, costs, might, keywords and effect terms like `[Stun]`; see `rbml/cards.py`) |
 | `attention_kernel` | `auto` or `math`: which GPU kernel computes attention (speed only; `math` can be much faster on older GPUs, compare with `profile_training.py`) |
 | `value_sees_choice` | `true`: the value head also sees the options being chosen between, so a spell's target pick is judged against the value of having chosen that spell (default `false`; `--init_model` from a model without it works, its value starts out unchanged) |
+| `upgo_coef` | weight of an extra UPGO policy-gradient term (AlphaStar's upgoing policy update) on top of PPO's: its return follows the actual play only while it went better than the value expected, otherwise it trusts the value. 0 = off (plain PPO, default); 0.1 is Zhao & Sugawara's (ICMLA 2024) best weight. Logs `losses/upgo_loss` and `diagnostics/upgo_*` |
 | `learner_decks`, `opponent_decks` | deck pools, e.g. `"fiora"`, `"all,-zed"`, or paths to your own deck files |
 | `opponent` | `random`, `scripted`, `mcts:sims=N`, `ismcts:sims=N`, `snapshot`, `snapshot:latest`, `self`, `model:<checkpoint>`, or a mix like `"3*scripted+mcts:sims=100"` (each game draws one) |
 | `curriculum` | opponents that change during training, e.g. `"0: random; 15%: 3*scripted+snapshot; 50%: scripted+2*snapshot:latest+2*snapshot"` (replaces `opponent`) |
