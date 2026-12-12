@@ -132,6 +132,13 @@ class Config:
     ent_coef: float = 0.01          # bonus for keeping some randomness
     vf_coef: float = 0.5            # weight of the value loss
     max_grad_norm: float = 0.5
+    # UPGO (upgoing policy update; AlphaStar, ByteRL): an extra policy-gradient
+    # term on top of PPO's, whose return follows the actual play only while it
+    # went better than the value expected and otherwise trusts the value
+    # (rbml/ppo.py). Weight of that term; 0 = off (plain PPO, unchanged).
+    # 0.1 = the best weight in Zhao & Sugawara, ICMLA 2024 (PPO + UPGO term;
+    # 0.2 was already less stable there, UPGO alone failed to learn).
+    upgo_coef: float = 0.0
 
     # Bookkeeping
     seed: int = 1

@@ -150,9 +150,15 @@ def train(cfg: Config):
         # 2. Score each action, 3. Learn from them
         with torch.no_grad():
             _, value_after_rollout = policy(model, observation)
-        advantages, returns = compute_advantages(buffer, value_after_rollout, starts_new_game,
-                                                 cfg.gamma, cfg.gae_lambda, seats, both_seats)
-        losses, diagnostics = ppo_update(model, optimizer, buffer, advantages, returns, cfg)
+        if cfg.upgo_coef > 0:
+            advantages, returns, upgo_returns = compute_advantages(
+                buffer, value_after_rollout, starts_new_game, cfg.gamma, cfg.gae_lambda,
+                seats, both_seats, with_upgo=True)
+        else:
+            advantages, returns = compute_advantages(buffer, value_after_rollout, starts_new_game,
+                                                     cfg.gamma, cfg.gae_lambda, seats, both_seats)
+            upgo_returns = None
+        losses, diagnostics = ppo_update(model, optimizer, buffer, advantages, returns, cfg, upgo_returns)
         if self_play and update % cfg.snapshot_every == 0:
             snapshots.save(model, total_decisions)
 
