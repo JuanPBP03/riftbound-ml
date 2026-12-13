@@ -9,6 +9,12 @@ similar cards for substitution tests (an unseen card swapped in for one it resem
     python scripts/inspect_text_embeddings.py --card 312         # one card, by id
     python scripts/inspect_text_embeddings.py --card "Stun"      # cards whose text contains "Stun"
     python scripts/inspect_text_embeddings.py --top 10 --csv neighbours.csv
+    python scripts/inspect_text_embeddings.py --card 2 --model runs/<run>/model_<n>.pt
+
+--model: instead of the raw text embedding, compare the 32 numbers per card that
+a trained model actually uses (its card network applied to its own table): for a
+card_embedding = "text" model that is attributes + rules text, for "attributes"
+attributes only. Then the similarities show what that model learned to treat as alike.
 
 This reads only the card files and the cached embedding table (made on first
 use, like in training); it plays no games.
@@ -38,21 +44,43 @@ def card_names(alpharune_dir):
     return names
 
 
+def learned_card_embeddings(model_path):
+    """(rows, 32): a saved model's card network (CardEmbedding.encoder) applied to
+    the table saved with it, so no language model or engine is needed."""
+    import torch
+    weights = torch.load(model_path, map_location="cpu", weights_only=True)
+    prefix = "card_embedding."
+    if prefix + "features" not in weights:
+        raise SystemExit(f"{model_path}: not an 'attributes' or 'text' tokens model (no card table in it)")
+    w = lambda name: weights[prefix + "encoder." + name].float()
+    hidden = torch.relu(weights[prefix + "features"].float() @ w("0.weight").T + w("0.bias"))
+    return (hidden @ w("2.weight").T + w("2.bias")).numpy()    # Linear → ReLU → Linear
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--card", default="", help="a card id, or words its description contains (default: every card)")
     parser.add_argument("--top", type=int, default=5, help="how many nearest cards to show")
     parser.add_argument("--csv", default="", help="also write card, neighbour, similarity rows here")
+    parser.add_argument("--model", default="", help="a model_<n>.pt: compare its learned card embeddings instead")
     parser.add_argument("--alpharune_dir", default=Config().alpharune_dir)
     args = parser.parse_args()
 
     cards = read_card_files(args.alpharune_dir)
-    table, feature_names = card_text_table(args.alpharune_dir)
-    # Only the language-model columns, found by name: with TEXT_WITH_ATTRIBUTES the
-    # attribute columns come first, and they aren't part of the text embedding.
-    text_columns = [n for n, name in enumerate(feature_names) if name.startswith("text:")]
-    ids = sorted(i for i in cards if 1 <= i < table.shape[0] - 1)
-    vectors = table[np.ix_(ids, text_columns)]     # normalized, so a dot product is the cosine
+    if args.model:
+        vectors_all = learned_card_embeddings(args.model)
+        ids = sorted(i for i in cards if 1 <= i < vectors_all.shape[0] - 1)
+        # Centred first: every card shares the network's biases, which would make
+        # all cosines close to 1 and hide the differences.
+        vectors = vectors_all[ids] - vectors_all[ids].mean(axis=0)
+        vectors = vectors / np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-8)
+    else:
+        table, feature_names = card_text_table(args.alpharune_dir)
+        # Only the language-model columns, found by name: with TEXT_WITH_ATTRIBUTES the
+        # attribute columns come first, and they aren't part of the text embedding.
+        text_columns = [n for n, name in enumerate(feature_names) if name.startswith("text:")]
+        ids = sorted(i for i in cards if 1 <= i < table.shape[0] - 1)
+        vectors = table[np.ix_(ids, text_columns)]     # normalized, so a dot product is the cosine
     similarity = vectors @ vectors.T
     names = card_names(args.alpharune_dir)
     label = lambda i: f"{i} {names.get(i, '')}".strip()
