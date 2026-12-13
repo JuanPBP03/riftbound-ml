@@ -48,9 +48,11 @@ def main():
 
     cards = read_card_files(args.alpharune_dir)
     table, feature_names = card_text_table(args.alpharune_dir)
-    size = sum(name.startswith("text:") for name in feature_names)
+    # Only the language-model columns, found by name: with TEXT_WITH_ATTRIBUTES the
+    # attribute columns come first, and they aren't part of the text embedding.
+    text_columns = [n for n, name in enumerate(feature_names) if name.startswith("text:")]
     ids = sorted(i for i in cards if 1 <= i < table.shape[0] - 1)
-    vectors = table[ids, :size]                    # normalized, so a dot product is the cosine
+    vectors = table[np.ix_(ids, text_columns)]     # normalized, so a dot product is the cosine
     similarity = vectors @ vectors.T
     names = card_names(args.alpharune_dir)
     label = lambda i: f"{i} {names.get(i, '')}".strip()
