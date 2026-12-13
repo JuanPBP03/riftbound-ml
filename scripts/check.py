@@ -148,4 +148,6 @@ if __name__ == "__main__":
                                      check_reward_file))
             results.append(run_check("tiny training run, attribute card embeddings",
                                      lambda: check_training("tokens", card_embedding="attributes")))
+            results.append(run_check("tiny training run, text card embeddings",
+                                     lambda: check_training("tokens", card_embedding="text")))
     print("ALL OK" if all(results) else "SOMETHING FAILED (see above)")

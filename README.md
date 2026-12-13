@@ -82,7 +82,7 @@ Key settings:
 | `moves_in_steps` | `true`: a move is two steps, "move to battlefield X" then which unit, the way targets already are; and when the engine asks "move another unit with this move?", each option shows the move's destination and the units already in it are marked `moving_now` (nothing has moved yet, so the board alone doesn't show it). Without it every unit-and-destination pair is its own option, so moving loses to End Turn under greedy play even when the agent prefers to move. Off by default; models trained without it keep seeing moves as before. Needs the rebuilt engine (patch 0002) |
 | `lr_floor` | where the learning rate ends, as a fraction of `learning_rate` (falls linearly): 0 = down to ~0 (default), 0.2 = a fifth of it, 1 = constant |
 | `delayed_tokens` | token mode: `true` adds the delayed abilities waiting to fire (Imperial Decree's "this turn", Deadly Flourish's "when it dies") as tokens: which card, whose, ends this turn, repeats. Without them the agent sees only a count. Off by default (older checkpoints have no input for them); needs the rebuilt wrapper (`cmake --build build_py --target riftbound_py`, or `./setup.sh`) |
-| `card_embedding` | tokens model: `id` (a learned vector per card) or `attributes` (computed from each card's type, domains, costs, might, keywords and effect terms like `[Stun]`; see `rbml/cards.py`) |
+| `card_embedding` | tokens model: `id` (a learned vector per card), `attributes` (computed from each card's type, domains, costs, might, keywords and effect terms like `[Stun]`; see `rbml/cards.py`) or `text` (computed from a frozen language-model embedding of each card's text: by default every field of its card data, unedited, except its name and catalogue details (`TEXT_STYLE`, `TEXT_LEFT_OUT` and `card_text_table` in `rbml/cards.py`); needs `sentence-transformers`, and downloads the model the first time; the table is cached in `.cache/`) |
 | `attention_kernel` | `auto` or `math`: which GPU kernel computes attention (speed only; `math` can be much faster on older GPUs, compare with `profile_training.py`) |
 | `value_sees_choice` | `true`: the value head also sees the options being chosen between, so a spell's target pick is judged against the value of having chosen that spell (default `false`; `--init_model` from a model without it works, its value starts out unchanged) |
 | `upgo_coef` | weight of an extra UPGO policy-gradient term (AlphaStar's upgoing policy update) on top of PPO's: its return follows the actual play only while it went better than the value expected, otherwise it trusts the value. 0 = off (plain PPO, default); 0.1 is Zhao & Sugawara's (ICMLA 2024) best weight. Logs `losses/upgo_loss` and `diagnostics/upgo_*` |
@@ -148,6 +148,7 @@ self-play is working: the learner is playing itself). Every snapshot stays on di
 | `python scripts/check.py` | quick test of the environment, both models and a tiny training run |
 | `python scripts/match_agents.py ismcts:sims=30 scripted --games 200 --threads 12` | strength of built-in agents against each other, with a 95% CI |
 | `python scripts/evaluate.py runs/<run>/model_<n>.pt scripted --games 500` | any two players (checkpoints and/or built-in agents): win rate with a 95% CI, plus a CSV with one row per game in `evaluations/` |
+| `python scripts/inspect_text_embeddings.py --card 312` | text card embedding: the sentence each card is described by, and the cards closest to it (to check the embedding, and to pick similar cards for substitution tests) |
 | `python scripts/audit_targets.py runs/<run>/model_<n>.pt --games 200` | per card: how often the model aims an effect at its own units vs the opponent's (e.g. readying an enemy unit) |
 | `python scripts/profile_training.py --representation tokens --device cuda` | where training time goes |
 | `python web/relay.py --model runs/<run>/model_<n>.pt` | play against a trained agent in the browser (open the address it prints): the board with card images; click a highlighted card for its actions, hover over an action to see the cards it uses; alpharune's text page is at `/classic` |
@@ -165,7 +166,7 @@ rbml/                    the library (imported as `rbml`)
   config.py              all settings
   env.py                 one game from the learner's side (opponent, decks, rewards)
   curriculum.py          the opponent schedule and the snapshot pool (self-play)
-  cards.py               each card's attributes from alpharune's card files (card_embedding=attributes)
+  cards.py               each card's attributes or text embedding from alpharune's card files (card_embedding=attributes / text)
   choices.py             splits each decision into steps: which action, then its targets (or, with moves_in_steps, which unit moves)
   observation*.py        game state → model input (flat vector or tokens)
   model*.py              the two models: FlatMLP and TokenAttention

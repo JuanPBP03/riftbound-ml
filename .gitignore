@@ -7,6 +7,8 @@ runs/
 evaluations/
 *.pt
 replays/
+# card_embedding=text: cached card text embeddings
+.cache/
 # Python
 __pycache__/
 *.pyc
