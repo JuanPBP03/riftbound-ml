@@ -3,6 +3,11 @@ vector per card id, read from alpharune's card source files.
 
     table, names = card_feature_table(alpharune_dir)     # (CARD_VOCAB + 2, F), F names
 
+Also card_text_table(alpharune_dir): the "text" variant (config.card_embedding
+= "text"), a frozen language-model embedding of each card's text (by default
+every field of its card data except its name and catalogue details, TEXT_STYLE =
+"full" and TEXT_LEFT_OUT); see the end of this file.
+
 Used by config.card_embedding = "attributes" (model_tokens.CardEmbedding):
 instead of a learned row per card id, a card's embedding is computed from
 these features, so cards with similar printed attributes start out similar,
@@ -73,7 +78,9 @@ def read_card_files(alpharune_dir):
             "terms": bracketed_terms(text),
             "might_up": max([int(n) for n in re.findall(r"\+(\d+) \[M\]", text)], default=0),
             "might_down": max([int(n) for n in re.findall(r"-(\d+) \[M\]", text)], default=0),
+            "text": text,                                   # rules text (card_text_table)
         }
+        cards[int(number.group(1))]["fields"], cards[int(number.group(1))]["unread"] = card_fields(source)
     return cards
 
 
@@ -119,4 +126,168 @@ def card_feature_table(alpharune_dir):
         row[column["might_down"]] = card["might_down"] / NUMBER_SCALE
     table[0, column["row:none"]] = 1.0                      # no card / hidden
     table[layout.CARD_VOCAB + 1, column["row:token"]] = 1.0  # token unit
+    return table, names
+
+
+# --- card_embedding = "text": an embedding of each card's text ---------------
+
+TEXT_MODEL = "sentence-transformers/all-MiniLM-L6-v2"   # small, free, 384 numbers per text
+# What the language model reads for each card:
+#   "full"   every field of the card's data in its file (the CardDef block), as
+#            written, except the ones in TEXT_LEFT_OUT: id, type, domains, costs,
+#            might, keywords and their values, tags, rarity, rules text with its
+#            brackets and reminder text, ... One "field: value" line per field, in
+#            file order; nothing cleaned up.
+#   "clean"  a short sentence: the gameplay stats, then the rules text with icons
+#            spelled out and reminder text removed (TEXT_INCLUDES_STATS below).
+TEXT_STYLE = "full"
+# TEXT_STYLE = "full": fields that are left out of the text. They name or catalogue
+# the card (its name, printing, set, artist, picture) rather than say how it plays.
+TEXT_LEFT_OUT = ("def_id", "name", "set_code", "set_name", "public_code",
+                 "collector_number", "artist", "image_url")
+# The model reads at most this many word pieces per card; card_text_table stops with
+# an error if any card is longer, so no card is ever cut off. (512 is the most this
+# model's position table allows; sentence-transformers' default is 256.)
+MAX_WORD_PIECES = 512
+# TEXT_STYLE = "clean" only. True: the text also gives the stats printed outside the
+# rules text box: type, domain,
+# cost (energy and power), might, gear might bonus and keyword values ("Unit. Domain
+# Fury. Cost 3 energy and 1 Fury power. Might 4. Keywords Assault 2. ..."), the same
+# numbers card_embedding = "attributes" sees; cards with no rules text still differ.
+# False: rules text only (a "purer" test of text, but every card with no text looks
+# the same).
+TEXT_INCLUDES_STATS = True
+CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".cache")
+
+
+def card_fields(source):
+    """Every field of a card file's data block (CardDef d; ... return d;), in file
+    order: (fields, unread). fields: name → value as written (a string, or a list
+    for {a, b} lists and repeated d.keywords.set(...)); C++ wrappers are removed
+    (R"RB(text)RB" → text, CardType::Spell → Spell) but nothing else is changed.
+    Developer comments (// ...) are notes, not card data, and are skipped. unread:
+    any statement not in a known shape (card_text_table refuses to embed then)."""
+    block = re.search(r"CardDef d;(.*?)return d;", source, re.S)
+    if not block:
+        return {}, []
+    strings = []
+
+    def stash(match):                                       # protect raw strings (may hold ; , //)
+        strings.append(match.group(1))
+        return f"\x00{len(strings) - 1}\x00"
+
+    body = re.sub(r'R"RB\((.*?)\)RB"', stash, block.group(1), flags=re.S)
+    body = re.sub(r"//[^\n]*", "", body)
+    restore = lambda text: re.sub(r"\x00(\d+)\x00", lambda m: strings[int(m.group(1))], text)
+    plain = lambda value: restore(re.sub(r"^\w+::", "", value.strip()))    # Domain::Calm → Calm
+    fields, unread = {}, []
+    for statement in (part.strip() for part in body.split(";")):
+        if not statement:
+            continue
+        if found := re.fullmatch(r"d\.(\w+)\.set\((.+)\)", statement, re.S):
+            fields.setdefault(found.group(1), []).append(plain(found.group(2)))
+        elif found := re.fullmatch(r"d\.(\w+)\s*=\s*\{(.*)\}", statement, re.S):
+            fields[found.group(1)] = [plain(item) for item in found.group(2).split(",") if item.strip()]
+        elif found := re.fullmatch(r"d\.(\w+)\s*=\s*(.+)", statement, re.S):
+            fields[found.group(1)] = plain(found.group(2))
+        else:
+            unread.append(restore(statement))
+    return fields, unread
+
+
+def full_description(card):
+    """TEXT_STYLE = "full": every field of the card except TEXT_LEFT_OUT, one
+    "field: value" line each."""
+    return "\n".join(f"{name}: {', '.join(value) if isinstance(value, list) else value}"
+                     for name, value in card["fields"].items() if name not in TEXT_LEFT_OUT)
+
+
+# The card files write game icons as bracketed codes (alpharune's scripts/fetch_cards.py);
+# the language model reads words, so each code is spelled out.
+ICON_WORDS = {"M": "might", "E": "exhaust", "A": "1 power of any domain", "C": "1 power",
+              "R": "1 Fury power", "G": "1 Calm power", "B": "1 Mind power",
+              "O": "1 Body power", "P": "1 Chaos power", "Y": "1 Order power"}
+
+
+def icon_to_words(match):
+    code = match.group(1)
+    if code.isdigit():
+        return f" {code} energy "                         # [2] → "2 energy"
+    return f" {ICON_WORDS.get(code, code)} "              # [Stun] → "Stun", [Assault 2] → "Assault 2"
+
+
+def card_description(card):
+    """What the language model reads for one card (see TEXT_STYLE)."""
+    if TEXT_STYLE == "full":
+        return full_description(card)
+    if TEXT_STYLE != "clean":
+        raise ValueError(f"TEXT_STYLE {TEXT_STYLE!r}: use 'full' or 'clean'")
+    text = re.sub(r"\s*\[>\]", ":", card["text"])         # "[Action][>] ..." → "[Action]: ..."
+    text = re.sub(r"\[([^\]]+)\]", icon_to_words, text)
+    text = re.sub(r"\s+([,.:;])", r"\1", " ".join(text.split()))   # tidy the spaces
+    if not TEXT_INCLUDES_STATS:
+        return text
+    # The stats come from the card file's own fields (printed outside the rules text
+    # box), so the text model sees the same numbers as card_embedding = "attributes".
+    numbers = card["numbers"]
+    parts = [card["super_type"], card["type"]]
+    if card["domains"]:
+        parts.append("Domain " + " and ".join(card["domains"]))
+    cost = []
+    if "energy_cost" in numbers:
+        cost.append(f"{numbers['energy_cost']} energy")
+    if numbers.get("power_cost"):                         # one domain: "1 Calm power"; several: "2 power"
+        domain = card["domains"][0] + " " if len(card["domains"]) == 1 else ""
+        cost.append(f"{numbers['power_cost']} {domain}power")
+    if cost:
+        parts.append("Cost " + " and ".join(cost))
+    if "might" in numbers:
+        parts.append(f"Might {numbers['might']}")
+    if numbers.get("might_bonus"):                        # gear: what the equipped unit gets
+        parts.append(f"Equipped unit gets +{numbers['might_bonus']} might")
+    if card["keywords"]:
+        values = {"Assault": "assault_value", "Deflect": "deflect_value", "Shield": "shield_value"}
+        parts.append("Keywords " + ", ".join(
+            f"{k} {numbers[values[k]]}" if numbers.get(values.get(k, "")) else k for k in card["keywords"]))
+    return (". ".join(p for p in parts if p) + ". " + text).strip()
+
+
+def card_text_table(alpharune_dir):
+    """(CARD_VOCAB + 2, D + 2) float32 table indexed by card id: the frozen text
+    embedding of each card's description (TEXT_STYLE; D = 384 for TEXT_MODEL), plus the two row-kind flags
+    ("no card / hidden", "token unit") that have no text. Computed once and cached
+    in .cache/, keyed by the model and every card's description."""
+    import hashlib
+    cards = read_card_files(alpharune_dir)
+    if not cards:
+        raise ValueError(f"no card definitions found under {alpharune_dir}/src/cards")
+    ids = sorted(i for i in cards if 1 <= i <= layout.CARD_VOCAB)
+    unread = {i: cards[i]["unread"] for i in ids if cards[i]["unread"]}
+    if TEXT_STYLE == "full" and unread:
+        raise ValueError(f"card data the text embedding can't read (so it would be missing): {unread}")
+    descriptions = [card_description(cards[i]) for i in ids]
+    key = hashlib.sha1("\n".join([TEXT_MODEL, TEXT_STYLE, str(MAX_WORD_PIECES)] + descriptions).encode()).hexdigest()[:12]
+    cache = os.path.join(CACHE_DIR, f"card_text_{key}.npy")
+    if os.path.exists(cache):
+        vectors = np.load(cache)
+    else:
+        from sentence_transformers import SentenceTransformer   # pip install sentence-transformers
+        model = SentenceTransformer(TEXT_MODEL, device="cpu")
+        model.max_seq_length = MAX_WORD_PIECES
+        lengths = [len(model.tokenizer(text)["input_ids"]) for text in descriptions]
+        too_long = [(ids[n], length) for n, length in enumerate(lengths) if length > MAX_WORD_PIECES]
+        if too_long:
+            raise ValueError(f"{len(too_long)} cards are longer than {MAX_WORD_PIECES} word pieces and "
+                             f"would be cut off (card id, length): {too_long[:10]}")
+        print(f"text embedding ({TEXT_STYLE}): {len(ids)} cards, longest {max(lengths)} word pieces "
+              f"(limit {MAX_WORD_PIECES}): nothing cut off")
+        vectors = model.encode(descriptions, normalize_embeddings=True).astype(np.float32)
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        np.save(cache, vectors)
+    size = vectors.shape[1]
+    table = np.zeros((layout.CARD_VOCAB + 2, size + 2), dtype=np.float32)
+    table[ids, :size] = vectors
+    table[0, size] = 1.0                                    # no card / hidden
+    table[layout.CARD_VOCAB + 1, size + 1] = 1.0            # token unit
+    names = [f"text:{i}" for i in range(size)] + ["row:none", "row:token"]
     return table, names

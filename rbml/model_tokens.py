@@ -13,7 +13,7 @@ The forward pass, in four steps (one method each):
 
 Building blocks:
   CardEmbedding  card id → 32 numbers   (config.card_embedding: a learned row per
-                 card, or computed from the card's attributes; text later)
+                 card, or computed from the card's attributes or text)
   TokenInput     one token type's row → 64 numbers
 """
 import torch
@@ -43,25 +43,29 @@ class CardEmbedding(nn.Module):
                     Cards with similar attributes start out similar, and what
                     the model learns about one carries over to the others.
 
-    TODO(custom): the text variant – the same idea with an embedding of each
-    card's rules text from a language model in place of the attribute table
-    (frozen, with a learned projection on top)."""
+      "text"        the same, with a frozen language-model embedding of each
+                    card's text in place of the attribute table
+                    (rbml/cards.card_text_table), and the same network on top."""
 
     def __init__(self, kind="id", alpharune_dir=None):
         super().__init__()
         self.kind = kind
         if kind == "id":
             self.table = nn.Embedding(layout.CARD_VOCAB + 2, CARD_EMBEDDING_SIZE)
-        elif kind == "attributes":
-            from rbml.cards import card_feature_table
-            table, self.feature_names = card_feature_table(alpharune_dir)
+        elif kind in ("attributes", "text"):
+            # Both: a fixed table of numbers per card, then the same small network
+            # (so a comparison differs only in the table). "text": the table is a
+            # frozen language-model embedding of each card's text (TEXT_STYLE in cards.py).
+            from rbml.cards import card_feature_table, card_text_table
+            make_table = card_feature_table if kind == "attributes" else card_text_table
+            table, self.feature_names = make_table(alpharune_dir)
             # Saved with the model, so a checkpoint always plays with the table it learned on.
             self.register_buffer("features", torch.as_tensor(table))
             self.encoder = nn.Sequential(nn.Linear(table.shape[1], 64), nn.ReLU(),
                                          nn.Linear(64, CARD_EMBEDDING_SIZE))
             self.cached_table, self.cache_key = None, None
         else:
-            raise ValueError(f"card_embedding {kind!r}: use 'id' or 'attributes'")
+            raise ValueError(f"card_embedding {kind!r}: use 'id', 'attributes' or 'text'")
 
     def forward(self, card_ids):
         if self.kind == "id":

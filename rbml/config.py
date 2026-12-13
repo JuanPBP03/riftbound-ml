@@ -84,7 +84,9 @@ class Config:
     # How the token model represents a card (rbml/model_tokens.CardEmbedding):
     # "id" = a learned vector per card id; "attributes" = computed from the
     # card's definition (type, domains, costs, might, keywords, effect terms
-    # like [Stun]; rbml/cards.py), so similar cards start out similar.
+    # like [Stun]; rbml/cards.py), so similar cards start out similar; "text" =
+    # computed from a language-model embedding of the card's text
+    # (rbml/cards.card_text_table; needs sentence-transformers).
     card_embedding: str = "id"
     # Which GPU kernel computes attention (a speed setting; results match to
     # rounding). "auto" = PyTorch's choice, which on older GPUs (e.g. a GTX
