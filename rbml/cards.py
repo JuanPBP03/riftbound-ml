@@ -4,9 +4,9 @@ vector per card id, read from alpharune's card source files.
     table, names = card_feature_table(alpharune_dir)     # (CARD_VOCAB + 2, F), F names
 
 Also card_text_table(alpharune_dir): the "text" variant (config.card_embedding
-= "text"), a frozen language-model embedding of each card's text (by default
-every field of its card data except its name and catalogue details, TEXT_STYLE =
-"full" and TEXT_LEFT_OUT); see the end of this file.
+= "text"), a frozen language-model embedding of each card's rules text (by default
+the rules text only, TEXT_STYLE = "clean" with TEXT_INCLUDES_STATS = False); see
+the end of this file.
 
 Used by config.card_embedding = "attributes" (model_tokens.CardEmbedding):
 instead of a learned row per card id, a card's embedding is computed from
@@ -140,7 +140,7 @@ TEXT_MODEL = "sentence-transformers/all-MiniLM-L6-v2"   # small, free, 384 numbe
 #            file order; nothing cleaned up.
 #   "clean"  a short sentence: the gameplay stats, then the rules text with icons
 #            spelled out and reminder text removed (TEXT_INCLUDES_STATS below).
-TEXT_STYLE = "full"
+TEXT_STYLE = "clean"
 # TEXT_STYLE = "full": fields that are left out of the text. They name or catalogue
 # the card (its name, printing, set, artist, picture) rather than say how it plays.
 TEXT_LEFT_OUT = ("def_id", "name", "set_code", "set_name", "public_code",
@@ -156,7 +156,7 @@ MAX_WORD_PIECES = 512
 # numbers card_embedding = "attributes" sees; cards with no rules text still differ.
 # False: rules text only (a "purer" test of text, but every card with no text looks
 # the same).
-TEXT_INCLUDES_STATS = True
+TEXT_INCLUDES_STATS = False
 CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".cache")
 
 
