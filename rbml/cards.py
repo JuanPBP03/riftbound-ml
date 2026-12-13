@@ -5,8 +5,8 @@ vector per card id, read from alpharune's card source files.
 
 Also card_text_table(alpharune_dir): the "text" variant (config.card_embedding
 = "text"), a frozen language-model embedding of each card's rules text (by default
-the rules text only, TEXT_STYLE = "clean" with TEXT_INCLUDES_STATS = False); see
-the end of this file.
+the rules text only, TEXT_STYLE = "clean" with TEXT_INCLUDES_STATS = False),
+next to the attribute table below (TEXT_WITH_ATTRIBUTES); see the end of this file.
 
 Used by config.card_embedding = "attributes" (model_tokens.CardEmbedding):
 instead of a learned row per card id, a card's embedding is computed from
@@ -157,6 +157,11 @@ MAX_WORD_PIECES = 512
 # False: rules text only (a "purer" test of text, but every card with no text looks
 # the same).
 TEXT_INCLUDES_STATS = False
+# True: card_text_table puts the "attributes" table (card_feature_table: type,
+# domains, costs, might, keywords, terms) in front of the text embedding, so the
+# "text" variant is the "attributes" variant plus the rules text. False: the text
+# embedding alone.
+TEXT_WITH_ATTRIBUTES = True
 CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".cache")
 
 
@@ -253,8 +258,10 @@ def card_description(card):
 
 
 def card_text_table(alpharune_dir):
-    """(CARD_VOCAB + 2, D + 2) float32 table indexed by card id: the frozen text
-    embedding of each card's description (TEXT_STYLE; D = 384 for TEXT_MODEL), plus the two row-kind flags
+    """(CARD_VOCAB + 2, F + D) float32 table indexed by card id: the attribute
+    table (F columns, card_feature_table; TEXT_WITH_ATTRIBUTES) and the frozen text
+    embedding of each card's description (TEXT_STYLE; D = 384 for TEXT_MODEL). With
+    TEXT_WITH_ATTRIBUTES = False: the text embedding and the two row-kind flags
     ("no card / hidden", "token unit") that have no text. Computed once and cached
     in .cache/, keyed by the model and every card's description."""
     import hashlib
@@ -285,9 +292,16 @@ def card_text_table(alpharune_dir):
         os.makedirs(CACHE_DIR, exist_ok=True)
         np.save(cache, vectors)
     size = vectors.shape[1]
-    table = np.zeros((layout.CARD_VOCAB + 2, size + 2), dtype=np.float32)
-    table[ids, :size] = vectors
-    table[0, size] = 1.0                                    # no card / hidden
-    table[layout.CARD_VOCAB + 1, size + 1] = 1.0            # token unit
-    names = [f"text:{i}" for i in range(size)] + ["row:none", "row:token"]
-    return table, names
+    text = np.zeros((layout.CARD_VOCAB + 2, size), dtype=np.float32)
+    text[ids] = vectors
+    text_names = [f"text:{i}" for i in range(size)]
+    if TEXT_WITH_ATTRIBUTES:
+        # The attribute table (with its row-kind flags) next to the text embedding,
+        # so "text" = "attributes" + the rules text, and a comparison of the two
+        # measures only what the rules text adds.
+        attributes, attribute_names = card_feature_table(alpharune_dir)
+        return np.concatenate([attributes, text], axis=1), attribute_names + text_names
+    flags = np.zeros((layout.CARD_VOCAB + 2, 2), dtype=np.float32)
+    flags[0, 0] = 1.0                                       # no card / hidden
+    flags[layout.CARD_VOCAB + 1, 1] = 1.0                   # token unit
+    return np.concatenate([text, flags], axis=1), text_names + ["row:none", "row:token"]
