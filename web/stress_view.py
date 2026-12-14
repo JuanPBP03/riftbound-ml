@@ -87,7 +87,7 @@ def build_views(scenarios, models, alpharune_dir):
             tables.append({"title": f"If it plays {focus}: which target?",
                            "rows": table_rows(rows, chosen, objects, models), "on_board": True})
         base = {"name": scenario["name"], "title": scenario["title"], "decks": scenario["decks"],
-                "seat": seat, "seed": scenario["seed"]}
+                "seat": seat, "seed": scenario["seed"], "answer": scenario.get("answer", "")}
         views.append({**base, "moves": scenario["moves"], "subtitle": "the decision",
                       "tables": tables, "values": values, "paths": paths})
         if target_game is not None:

@@ -20,6 +20,8 @@
                           border: 1px solid var(--line); border-radius: 6px; padding: 4px; font: inherit; }
     #stress h2 { margin: 0; font-size: 15px; }
     #stress .sub { color: var(--muted); font-size: 12px; }
+    #stress .answer { background: #1d3a2c; border: 1px solid var(--ok); border-radius: 6px; padding: 6px;
+                      font-size: 12px; }
     #stress .err { background: #5a1a22; border: 1px solid var(--target); border-radius: 6px; padding: 6px; }
     #stress .legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; }
     #stress .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; }
@@ -146,6 +148,11 @@
       <div class="sub">${escapeHtml(view.subtitle)} · the model plays ${escapeHtml(me)} against ${escapeHtml(them)}
       · seed ${view.seed}</div>`;
     panel.appendChild(head);
+    if (view.answer) {
+      const answer = document.createElement('div');
+      answer.className = 'answer'; answer.textContent = view.answer;
+      panel.appendChild(answer);
+    }
     if (stress.error) {
       const error = document.createElement('div');
       error.className = 'err'; error.textContent = stress.error;

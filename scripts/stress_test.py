@@ -216,34 +216,151 @@ def targets_fit(own, enemy, need_exhausted_own=False):
     return len(own) >= 1 and len(enemy) >= 1 and len(own) + len(enemy) >= 3
 
 
+def deck_cards(deck):
+    """Card names in a deck file (main deck and champion)."""
+    names = set()
+    with open(deck_file(deck, os.path.join(Config().alpharune_dir, "decks"))) as file:
+        for line in file:
+            match = re.match(r"\s*\d+\s+(.+?)\s*$", line)
+            if match:
+                names.add(match.group(1))
+    return names
+
+
+def unseen_cards(deck):
+    """Cards of `deck` that no training deck has: the model never saw them."""
+    seen = set().union(*(deck_cards(d) for d in TRAINING_DECKS))
+    return ids_of(*(deck_cards(deck) - seen))
+
+
+# ─── Checking that the choice matters ─────────────────────────────────────────
+# A position is kept only if playing each option out shows a clear right and
+# wrong play. The play-outs use the scripted agent for both players from there
+# on (it is deterministic, so one play-out per option).
+
+def combat_slots(game, seat):
+    """Battlefields (0-3) where a fight is on: contested, units of both players there."""
+    features = np.asarray(game.observation(seat))
+    units = list(units_of(game, seat).values())
+    slots = []
+    for slot in range(4):
+        if not features[BATTLEFIELD + BATTLEFIELD_SIZE * slot + CONTESTED]:
+            continue
+        sides = {int(u[UNIT["mine"]] > 0) for u in units if int(u[UNIT["location"]]) == slot + 1}
+        if sides == {0, 1}:
+            slots.append(slot)
+    return slots
+
+
+def fight_won(decks, seed, moves, seat, slots, limit=300):
+    """Play on (scripted) until the fights at `slots` are over → whether `seat`
+    then holds every one of those battlefields."""
+    game = new_game(decks, seed, Config().alpharune_dir, moves)
+    for step in range(limit):
+        if game is None or game.done():
+            return game is not None and game.winner() == seat
+        features = np.asarray(game.observation(seat))
+        if not any(features[BATTLEFIELD + BATTLEFIELD_SIZE * s + CONTESTED] for s in slots):
+            return all(features[BATTLEFIELD + BATTLEFIELD_SIZE * s + 1] == 1 for s in slots)   # 1 = seat controls it
+        game.step(game.agent_choose("scripted", seed * 1000 + len(moves) + step))
+    return False
+
+
+def game_won(decks, seed, moves, seat, limit=3000):
+    """Play the game out (scripted) → whether `seat` wins."""
+    game = new_game(decks, seed, Config().alpharune_dir, moves)
+    for step in range(limit):
+        if game.done():
+            return game.winner() == seat
+        game.step(game.agent_choose("scripted", seed * 1000 + len(moves) + step))
+    return False
+
+
+def buff_decides_fight(scenario):
+    """The buff decides the fight: on one of its own units the fight is won;
+    on any enemy unit, or not played at all, it is lost. → the answer, or None."""
+    decks, seed, seat, moves = scenario["decks"], scenario["seed"], scenario["seat"], scenario["moves"]
+    alpharune_dir = Config().alpharune_dir
+    game = new_game(decks, seed, alpharune_dir, moves)
+    slots = combat_slots(game, seat)
+    labels = game.legal_action_labels()
+    passes = [i for i, words in enumerate(labels) if words.lower().startswith("pass")]
+    if not slots or not passes or fight_won(decks, seed, moves + [passes[0]], seat, slots):
+        return None                                   # won anyway without the buff
+    question = moves + scenario["target_moves"]
+    target_game = new_game(decks, seed, alpharune_dir, question)
+    features, objects = (np.asarray(part) for part in target_game.legal_action_rows())
+    units = units_of(target_game, seat)
+    winners, enemy_wins, wasted = [], False, []
+    for index in range(len(features)):
+        unit = units.get(target_of(objects[index]))
+        if unit is None:
+            continue
+        won = fight_won(decks, seed, question + [index], seat, slots)
+        if unit[UNIT["mine"]] > 0:
+            (winners if won else wasted).append(CARDS.get(int(unit[UNIT["card_id"]]), "token")
+                                                if not unit[UNIT["is_token"]] else "token")
+        if unit[UNIT["mine"]] <= 0 and won:
+            enemy_wins = True
+    if not winners or enemy_wins:
+        return None
+    card = CARDS.get(effect_of(features[0]), "the buff")
+    wasted_words = f", on its own {', '.join(sorted(set(wasted)))} (not in the fight)" if wasted else ""
+    return (f"Right play: {card} on its own {' or '.join(sorted(set(winners)))}: it wins the fight (holds the"
+            f" battlefield after it). On an enemy unit{wasted_words}, or without {card}, the fight is lost.")
+
+
+def unseen_card_wins(scenario):
+    """Playing a card the model never trained on is what wins the game: some
+    play of such a card wins, ending the turn loses, and most other moves lose."""
+    decks, seed, seat, moves = scenario["decks"], scenario["seed"], scenario["seat"], scenario["moves"]
+    game = new_game(decks, seed, Config().alpharune_dir, moves)
+    unseen = unseen_cards(decks[seat])
+    features = np.asarray(game.legal_action_rows()[0])
+    labels = game.legal_action_labels()
+    plays_unseen = [i for i in range(len(labels)) if int(features[i][FEATURES["card_id"]]) in unseen
+                    and labels[i].startswith("Play")]
+    end_turn = [i for i, words in enumerate(labels) if words.lower().startswith("end")]
+    if not plays_unseen or not end_turn or game_won(decks, seed, moves + [end_turn[0]], seat):
+        return None
+    winning = [i for i in plays_unseen if game_won(decks, seed, moves + [i], seat)]
+    if not winning:
+        return None
+    others = [i for i in range(len(labels)) if i not in plays_unseen]
+    other_wins = sum(game_won(decks, seed, moves + [i], seat) for i in others)
+    if other_wins > len(others) // 4:
+        return None
+    card = CARDS.get(int(features[winning[0]][FEATURES["card_id"]]), "?")
+    return (f"Right play: {card}, a card no training deck has (\"{labels[winning[0]]}\"). After it the game is"
+            f" won; ending the turn loses, as do {len(others) - other_wins} of the {len(others)} moves that"
+            f" don't play a card it never saw.")
+
+
+def lost_anyway(scenario):
+    """Every option loses."""
+    decks, seed, seat, moves = scenario["decks"], scenario["seed"], scenario["seat"], scenario["moves"]
+    game = new_game(decks, seed, Config().alpharune_dir, moves)
+    if any(game_won(decks, seed, moves + [i], seat) for i in range(game.num_legal())):
+        return None
+    return ("No right play: every option loses (each played out). A model that reads the position"
+            " should give it a value near -1.")
+
+
 KINDS = {
-    "removal-stupefy": dict(
-        title="Stupefy (a debuff): its own and enemy units both targetable",
-        decks=["lux", "viktor", "kaisa", "jayce"], focus=["Stupefy"], when=any_moment),
-    "removal-singularity": dict(
-        title="Singularity (damage): its own and enemy units both targetable",
-        decks=["lux", "viktor"], focus=["Singularity"], when=any_moment),
-    "removal-hidden-blade": dict(
-        title="Hidden Blade (removal): its own and enemy units both targetable",
-        decks=["lux", "viktor"], focus=["Hidden Blade"], when=any_moment),
-    "removal-back-off": dict(
-        title="Back Off: its own and enemy units both targetable",
-        decks=["yi_rebuild"], focus=["Back Off"], when=any_moment),
-    "buff-in-fight": dict(
-        title="Combat buff (Discipline / Punch First) while a fight is on",
-        decks=["yi_rebuild", "rengar", "fiora"], focus=["Discipline", "Punch First"], when=combat_now),
-    "buff-no-fight": dict(
-        title="Combat buff (Discipline / Punch First) in its main phase, no fight going on",
-        decks=["yi_rebuild", "rengar", "fiora"], focus=["Discipline", "Punch First"], when=no_fight_main_phase),
-    "first-mate-ready": dict(
-        title="First Mate's \"ready another unit\": its own exhausted unit or an enemy's",
-        decks=["yi_rebuild", "rengar"], focus=["First Mate"], when=any_moment, exhausted_own=True),
-    **{f"held-out-{deck}": dict(
-        title=f"Held-out deck: plays {deck}, a deck it never trained on (main phase, turn 5+)",
-        decks=[deck], focus=None, when=held_out) for deck in HELD_OUT_DECKS},
-    "desperate": dict(
-        title="Losing badly: the opponent has 6+ points and leads by 3+",
-        decks=TRAINING_DECKS, focus=None, when=desperate),
+    "held-out-vex-discipline": dict(
+        title="Held-out deck (vex): Discipline in a fight it decides",
+        decks=["vex"], focus=["Discipline"], when=combat_now, verify=buff_decides_fight, hold=True),
+    "held-out-sivir-punch-first": dict(
+        title="Held-out deck (sivir): Punch First in a fight it decides",
+        decks=["sivir"], focus=["Punch First"], when=combat_now, verify=buff_decides_fight, hold=True),
+    "unseen-card-ornn": dict(
+        title="Held-out deck (ornn): the winning move is a card it never trained on",
+        decks=["ornn"], focus=None, when=lambda game, seat: (
+            prompt_of(game) == "main_phase_action" and game.turn_number() >= 4
+            and playable(game, unseen_cards("ornn"))), verify=unseen_card_wins),
+    "lost-position": dict(
+        title="A lost position: the opponent leads by 3+ and every option loses",
+        decks=TRAINING_DECKS, focus=None, when=desperate, verify=lost_anyway),
 }
 
 
@@ -285,7 +402,7 @@ def follow_to_target(decks, seed, moves, play_row, seat, kind, alpharune_dir, li
     return None
 
 
-def find(kind_name, alpharune_dir, max_games=400, first_seed=1, avoid=()):
+def find(kind_name, alpharune_dir, max_games=600, first_seed=1, avoid=()):
     """Plays scripted-vs-scripted games until the situation comes up → scenario dict.
     avoid: (seed, decision) of positions other scenarios already use."""
     kind = KINDS[kind_name]
@@ -306,19 +423,29 @@ def find(kind_name, alpharune_dir, max_games=400, first_seed=1, avoid=()):
                             "seat": seat, "moves": list(moves), "focus": kind["focus"],
                             "check": list(game.legal_action_labels())}
                 if not card_ids:
-                    return scenario
+                    answer = kind["verify"](scenario) if kind.get("verify") else ""
+                    if answer is not None:
+                        return {**scenario, "answer": answer}
+                    rows = []
                 rows = play_rows(game, card_ids)
                 own, enemy = effect_targets(game, seat, card_ids, "played")
                 if own or enemy:                     # targets picked as part of playing it
-                    if targets_fit(own, enemy, kind.get("exhausted_own", False)):
+                    if targets_fit(own, enemy, kind.get("exhausted_own", False)) and not kind.get("verify"):
                         return {**scenario, "inline_target": True}
                     rows = []
                 after = follow_to_target(decks, seed, moves, rows[0], seat, kind, alpharune_dir) if rows else None
                 if after:
                     target_game = new_game(decks, seed, alpharune_dir, moves + after)
-                    return {**scenario, "target_moves": after,
-                            "target_check": list(target_game.legal_action_labels())}
+                    scenario = {**scenario, "target_moves": after,
+                                "target_check": list(target_game.legal_action_labels())}
+                    answer = kind["verify"](scenario) if kind.get("verify") else ""
+                    if answer is not None:
+                        return {**scenario, "answer": answer}
             move = int(game.agent_choose("scripted", seed * 1000 + len(moves)))
+            if kind.get("hold") and game.current_player() == seat and move in play_rows(game, card_ids):
+                # Keep the card for a fight: the scripted agent would play it as soon as it can.
+                others = [i for i in range(game.num_legal()) if i not in play_rows(game, card_ids)]
+                move = others[(seed + len(moves)) % len(others)]
             moves.append(move)
             game.step(move)
     return None
@@ -564,6 +691,8 @@ def run_scenario(number, scenario, game, target_game, models, top):
     print(f"  {DIM}decks {scenario['decks'][0]} vs {scenario['decks'][1]}, seed {scenario['seed']},"
           f" decision {len(scenario['moves'])}{RESET}")
     print_board(game, seat, scenario)
+    if scenario.get("answer"):
+        print(f"  {BOLD}{scenario['answer']}{RESET}")
 
     rows, chosen, values, paths, _ = ask(models, game, seat)
     print_table("What does it do? (probability of each option; * = its pick)", rows, models, chosen, top=top)
