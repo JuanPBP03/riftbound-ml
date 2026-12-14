@@ -150,6 +150,7 @@ self-play is working: the learner is playing itself). Every snapshot stays on di
 | `python scripts/evaluate.py runs/<run>/model_<n>.pt scripted --games 500` | any two players (checkpoints and/or built-in agents): win rate with a 95% CI, plus a CSV with one row per game in `evaluations/` |
 | `python scripts/inspect_text_embeddings.py --card 312` | text card embedding: the sentence each card is described by, and the cards closest to it (to check the embedding, and to pick similar cards for substitution tests) |
 | `python scripts/audit_targets.py runs/<run>/model_<n>.pt --games 200` | per card: how often the model aims an effect at its own units vs the opponent's (e.g. readying an enemy unit) |
+| `python scripts/stress_test.py --models baseline_s1 text_s1 control_120m` | stress tests: puts the models in saved game situations (a removal spell or buff with its own and enemy units targetable, with and without a fight, First Mate's ready, held-out decks, a lost position) and prints every model's probability for each legal option, side by side; `--list`, `--scenario <name>`, `--pause` between scenarios, `--find` to search new situations (see the script's docstring) |
 | `python scripts/profile_training.py --representation tokens --device cuda` | where training time goes |
 | `python web/relay.py --model runs/<run>/model_<n>.pt` | play against a trained agent in the browser (open the address it prints): the board with card images; click a highlighted card for its actions, hover over an action to see the cards it uses; alpharune's text page is at `/classic` |
 | `python web/relay.py --agent scripted` | the same, against a built-in agent |
@@ -177,5 +178,6 @@ tests/                   engine wrapper tests
 native/                  C++ wrapper: alpharune → Python module riftbound_py (pybind11)
 external/alpharune/      the engine (git submodule, pinned commit)
 decks/                   your own deck files (e.g. for substitution tests)
+scenarios/               saved game situations for scripts/stress_test.py
 runs/                    training output (not in git)
 ```
