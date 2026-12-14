@@ -467,6 +467,19 @@ def print_table(title, rows, models, chosen, width=62, top=None):
               f"{max(max(p.values(), default=0) for _, p in rows[len(shown):]):.1%} for every model){RESET}")
 
 
+def option_objects(steps, option):
+    """The objects an option uses, for the web page to highlight:
+    {"source": [ids], "target": [ids]} (a target only once it is fixed)."""
+    rows, pick = steps.option_rows[option], steps.option_picks[option]
+    if pick is not None:
+        return {"source": [], "target": [int(pick)] if pick >= 0 else []}
+    objects = steps.objects[rows[0]]
+    source = [int(objects[OBJECTS[c]]) for c in ("source", "asking") if objects[OBJECTS[c]] >= 0]
+    target = [] if len(rows) > 1 else [int(objects[OBJECTS[c]]) for c in
+                                       ("target1", "target2", "moved_unit", "chosen") if objects[OBJECTS[c]] >= 0]
+    return {"source": source, "target": target}
+
+
 def with_copies(options):
     """Options that read the same (two copies of a card in hand) are added
     up in the table, and say so."""
@@ -479,7 +492,7 @@ def ask_inline_target(models, game, seat, card_ids):
     step, as if it had picked (its likeliest way of) playing that card."""
     labels = list(game.legal_action_labels())
     units = units_of(game, seat)
-    table, chosen = {}, {}
+    table, chosen, objects = {}, {}, {}
     for model in models:
         steps = choice_steps(game, model.cfg.moves_in_steps)
         probabilities, _ = model.step(game, seat, steps)
@@ -490,28 +503,31 @@ def ask_inline_target(models, game, seat, card_ids):
             continue
         p, _ = model.step(game, seat, steps)
         words = with_copies([describe_option(steps, i, labels, units) for i in range(len(steps.option_rows))])
-        for w, q in zip(words, p):
+        for i, (w, q) in enumerate(zip(words, p)):
             table.setdefault(w, {})
             table[w][model.label] = table[w].get(model.label, 0.0) + float(q)
+            objects.setdefault(w, option_objects(steps, i))
         chosen[model.label] = words[int(np.argmax(p))]
-    return list(table.items()), chosen
+    return list(table.items()), chosen, objects
 
 
 def ask(models, game, seat):
     """Every model at this decision → (rows for the table, the option each
-    would take, its value, its whole greedy path to an engine action)."""
+    would take, its value, its whole greedy path to an engine action, the
+    objects each option uses)."""
     labels = list(game.legal_action_labels())
     units = units_of(game, seat)
-    table, chosen, values, paths = {}, {}, {}, {}
+    table, chosen, values, paths, objects = {}, {}, {}, {}, {}
     for model in models:
         if model.cfg.auto_pay and is_rune_payment(game):
             continue
         steps = choice_steps(game, model.cfg.moves_in_steps)
         probabilities, values[model.label] = model.step(game, seat, steps)
         options = with_copies([describe_option(steps, i, labels, units) for i in range(len(steps.option_rows))])
-        for words, p in zip(options, probabilities):
+        for i, (words, p) in enumerate(zip(options, probabilities)):
             table.setdefault(words, {})
             table[words][model.label] = table[words].get(model.label, 0.0) + float(p)
+            objects.setdefault(words, option_objects(steps, i))
         best = int(np.argmax(probabilities))
         chosen[model.label] = options[best]
         # Its whole greedy path, to the engine action it would play.
@@ -527,7 +543,7 @@ def ask(models, game, seat):
         if target in units and owner_tag(units[target]) not in words:
             words += f"   {owner_tag(units[target])}"
         paths[model.label] = f"{words}   ({' then '.join(path)})"
-    return list(table.items()), chosen, values, paths
+    return list(table.items()), chosen, values, paths, objects
 
 
 def print_values(models, values):
@@ -549,7 +565,7 @@ def run_scenario(number, scenario, game, target_game, models, top):
           f" decision {len(scenario['moves'])}{RESET}")
     print_board(game, seat, scenario)
 
-    rows, chosen, values, paths = ask(models, game, seat)
+    rows, chosen, values, paths, _ = ask(models, game, seat)
     print_table("What does it do? (probability of each option; * = its pick)", rows, models, chosen, top=top)
     print_values(models, values)
     print(f"\n  {BOLD}What each model plays{RESET} (greedy; its probability at each step):")
@@ -557,14 +573,14 @@ def run_scenario(number, scenario, game, target_game, models, top):
 
     if scenario.get("inline_target"):
         name = " / ".join(scenario["focus"])
-        rows, chosen = ask_inline_target(models, game, seat, ids_of(*scenario["focus"]))
+        rows, chosen, _ = ask_inline_target(models, game, seat, ids_of(*scenario["focus"]))
         print_table(f"If it plays {name}: which target? (the next step of the same decision)",
                     rows, models, chosen)
 
     if target_game is not None:
         name = " / ".join(scenario["focus"])
         played = target_game.legal_action_labels()
-        rows, chosen, values, paths = ask(models, target_game, seat)
+        rows, chosen, values, paths, _ = ask(models, target_game, seat)
         print_table(f"After playing {name}: where does its effect go?", rows, models, chosen)
         print(f"  {DIM}(the engine's question: {prompt_of(target_game).replace('_', ' ')};"
               f" {len(played)} options){RESET}")
